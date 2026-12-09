@@ -724,12 +724,13 @@ export const calculateMidpoints = (planets: PlanetPosition[]): Midpoint[] => {
 };
 
 // Helper function to get aspect between two points
-const getAspect = (
+export const getAspect = (
   pos1: number,
   pos2: number,
   maxOrb: number
 ): { type: string; difference: number } | null => {
-  const diff = Math.abs(((pos1 - pos2 + 180) % 360) - 180);
+  const rawDifference = Math.abs(pos1 - pos2);
+  const diff = Math.min(rawDifference % 360, 360 - (rawDifference % 360));
 
   const aspects = [
     { type: "Conjunction", angle: 0, orb: maxOrb },
@@ -760,7 +761,7 @@ const getAspect = (
 };
 
 // Helper function to get aspect influence
-const getAspectInfluence = (
+export const getAspectInfluence = (
   aspectType: string
 ): "positive" | "negative" | "neutral" => {
   switch (aspectType) {
@@ -998,11 +999,24 @@ export const getFixedStarAspects = (planets: PlanetPosition[]): FixedStar[] => {
   );
 };
 
-const getFixedStarAspectType = (orb: number): string => {
+export const getFixedStarAspectType = (orb: number): string => {
   if (orb <= 1) return "Conjunction";
   if (orb <= 2) return "Close Aspect";
   return "Wide Aspect";
 };
+
+export function getFixedStarDefinition(name: string) {
+  const star = FIXED_STARS.find((candidate) => candidate.name === name);
+  if (!star) return undefined;
+  return {
+    name: star.name,
+    longitude: star.longitude,
+    magnitude: star.magnitude,
+    constellation: star.constellation,
+    nature: [...star.nature],
+    orb: star.orb,
+  };
+}
 
 const getFixedStarInfluence = (
   star: any,

@@ -27,6 +27,7 @@ import {
 } from "./astrology/advanced";
 import { EphemerisUnavailableError, swissChartMetadata } from "@/lib/chart-provenance";
 import { getSweph } from "@/lib/sweph-runtime";
+import { getMajorNatalAspect } from "@/lib/astrology/chart-evidence-validation";
 
 export const normalizeAngle = (deg: number): number =>
   ((deg % 360) + 360) % 360;
@@ -134,33 +135,20 @@ const assignHousesToPlanets = (
 
 const calculateAspects = (planets: PlanetPosition[]): Aspect[] => {
   const aspects: Aspect[] = [];
-  const major = [
-    { type: "Conjunction", angle: 0, orb: 10 },
-    { type: "Sextile", angle: 60, orb: 6 },
-    { type: "Square", angle: 90, orb: 8 },
-    { type: "Trine", angle: 120, orb: 8 },
-    { type: "Opposition", angle: 180, orb: 10 },
-  ];
 
   for (let i = 0; i < planets.length; i++) {
     for (let j = i + 1; j < planets.length; j++) {
       const p1 = planets[i];
       const p2 = planets[j];
-      let diff = Math.abs(p1.longitude - p2.longitude);
-      if (diff > 180) diff = 360 - diff;
-
-      for (const asp of major) {
-        const orbDiff = Math.abs(diff - asp.angle);
-        if (orbDiff <= asp.orb) {
-          aspects.push({
-            planet1: { name: p1.name, longitude: p1.longitude },
-            planet2: { name: p2.name, longitude: p2.longitude },
-            type: asp.type,
-            orb: orbDiff,
-            exact: orbDiff < 1,
-          });
-          break;
-        }
+      const aspect = getMajorNatalAspect(p1.longitude, p2.longitude);
+      if (aspect) {
+        aspects.push({
+          planet1: { name: p1.name, longitude: p1.longitude },
+          planet2: { name: p2.name, longitude: p2.longitude },
+          type: aspect.type,
+          orb: aspect.orb,
+          exact: aspect.orb < 1,
+        });
       }
     }
   }
