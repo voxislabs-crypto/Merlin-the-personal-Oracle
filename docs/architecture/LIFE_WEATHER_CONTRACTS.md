@@ -2,7 +2,7 @@
 
 **Phase:** 2B
 **Integration branch:** `merlin/personal-oracle-integration`
-**Status:** Stage 1 — shared types and deterministic `LifeRiskPacket` scorer
+**Status:** Stage 2 — deterministic packet computation; source adapters and dashboard integration remain
 
 ## Contract boundary
 
@@ -78,16 +78,24 @@ Mask. Personality is applied only in the later explanation/navigation layer.
 7. Pattern types are currently in-memory contracts only. Do not add pattern
    persistence or a Prisma model as part of this integration.
 
-## Stage 1 verification and remaining work
+## Stage 1–2 verification and remaining work
 
 - `tests/atmosphere/life-risk.test.ts`: 9 focused cases pass.
+- Stage 2 focused suites (`life-risk`, `compute`, `global-pressure`,
+  `reality-check`, and `confluence-v2`): 32 tests pass.
 - `npx tsc --noEmit`: passes.
-- Stage 1 imports no persistence, fetch, server-only module, or LLM service.
-- The scorer has not yet been connected to the existing pressure-window,
-  forecast, storms, chart, check-in, or personality services.
-- Persona-neutral pressure acquisition, typed source adapters, the complete
-  `AtmospherePacket` computation, four-slot composition, and dashboard
-  rendering remain later stages.
+- Targeted ESLint passes with `ESLINT_USE_FLAT_CONFIG=false` for the
+  repository's legacy `.eslintrc.json`.
+- The packet computation adds no persistence, fetch, server-only imports, or
+  LLM dependencies; pass an explicit date for reproducible scoring.
+- Confluence scoring supports the candidate's solar-arc and profection source
+  types locally. The current shared confluence detector remains unchanged.
+- `assembleAtmosphereInput` defines the typed composition boundary, but no
+  adapters to the existing pressure-window, forecast, storms, chart, check-in,
+  or Core/Mask services have been connected yet. In particular, persona-neutral
+  pressure acquisition is still required before this packet can be used by the
+  Today Oracle.
+- Four-slot composition and narrow dashboard rendering remain later stages.
 - Current baseline failures remain those recorded in
   `TEST_AND_VERIFICATION_REPORT.md`; stage results must be reported
   separately from them.
