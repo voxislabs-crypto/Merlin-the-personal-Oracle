@@ -2,7 +2,7 @@
 
 **Phase:** 2B
 **Integration branch:** `merlin/personal-oracle-integration`
-**Status:** Stage 2 — deterministic packet computation; source adapters and dashboard integration remain
+**Status:** Stage 3 — typed source adapters and persona-neutral pressure; Oracle/dashboard wiring remains
 
 ## Contract boundary
 
@@ -78,24 +78,43 @@ Mask. Personality is applied only in the later explanation/navigation layer.
 7. Pattern types are currently in-memory contracts only. Do not add pattern
    persistence or a Prisma model as part of this integration.
 
-## Stage 1–2 verification and remaining work
+## Stage 3 adapter behavior and source limitations
+
+- The pressure-window route accepts an additive `personaNeutral: true` option.
+  That path omits MBTI and user identity from predictive scoring, skips
+  resonance weighting, and marks its response. The existing default request
+  still uses its existing MBTI and resonance behavior.
+- `adaptAtmosphereSources` refuses pressure-window data without that marker and
+  explicitly copies only transit scores, timing, domain impacts/valence, and
+  deterministic narrative fields. MBTI lenses, scoring explanations, and
+  calibration provenance do not enter Life Weather.
+- Current transit rows, chart data, and Core/Mask are kept as separate Oracle
+  context; the current transit adapter drops descriptive copy. Firmware maps
+  to Core and hardware maps to Mask. None are passed into weather scoring.
+- Forecast summary/highlights and lunar labels are used only when the forecast
+  date matches the requested client-local date. Its `day_rating` is excluded:
+  the route enriches that field using a separate server-current-date call, and
+  the transit calculator can fall back to randomized mock transits.
+- Storms contribute only dated transit/intensity/domain facts. Randomized
+  descriptions, navigation, and personality reactions are excluded.
+- Check-ins contribute only valid, same-client-local-day scales. The known
+  dashboard streak entry (`Auto check-in from dashboard streak refresh.`) is
+  synthetic and is excluded; absent real input stays absent.
+
+## Stage 1–3 verification and remaining work
 
 - `tests/atmosphere/life-risk.test.ts`: 9 focused cases pass.
-- Stage 2 focused suites (`life-risk`, `compute`, `global-pressure`,
-  `reality-check`, and `confluence-v2`): 32 tests pass.
+- `tests/atmosphere` focused suites: 37 tests pass.
 - `npx tsc --noEmit`: passes.
 - Targeted ESLint passes with `ESLINT_USE_FLAT_CONFIG=false` for the
   repository's legacy `.eslintrc.json`.
-- The packet computation adds no persistence, fetch, server-only imports, or
-  LLM dependencies; pass an explicit date for reproducible scoring.
+- The packet computation and adapters add no persistence, fetch, server-only
+  imports, or LLM dependencies; pass an explicit date for reproducible scoring.
 - Confluence scoring supports the candidate's solar-arc and profection source
   types locally. The current shared confluence detector remains unchanged.
-- `assembleAtmosphereInput` defines the typed composition boundary, but no
-  adapters to the existing pressure-window, forecast, storms, chart, check-in,
-  or Core/Mask services have been connected yet. In particular, persona-neutral
-  pressure acquisition is still required before this packet can be used by the
-  Today Oracle.
-- Four-slot composition and narrow dashboard rendering remain later stages.
+- `assembleAtmosphereInput` and `adaptAtmosphereSources` define the typed
+  boundaries, but neither the four-slot engine nor the dashboard consumes
+  them yet.
 - Current baseline failures remain those recorded in
   `TEST_AND_VERIFICATION_REPORT.md`; stage results must be reported
   separately from them.

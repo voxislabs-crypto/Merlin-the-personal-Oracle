@@ -57,7 +57,17 @@ export async function POST(request: Request) {
 
   try {
     const body = await request.json();
-    const { birthDate, birthTime, lat, lon, timezoneOffset, mbtiType, userId, windowDays = 7 } = body;
+    const {
+      birthDate,
+      birthTime,
+      lat,
+      lon,
+      timezoneOffset,
+      mbtiType,
+      userId,
+      windowDays = 7,
+    } = body;
+    const personaNeutral = body.personaNeutral === true;
 
     if (!birthDate || !birthTime) {
       return NextResponse.json({ success: false, error: 'Missing birth date or time' }, { status: 400 });
@@ -83,8 +93,8 @@ export async function POST(request: Request) {
     const predictive = await buildPredictiveTransitBundle({
       natalPlanets: natalChart.positions || [],
       birthDate,
-      mbtiType,
-      userId,
+      mbtiType: personaNeutral ? undefined : mbtiType,
+      userId: personaNeutral ? undefined : userId,
       windowDays,
     });
 
@@ -99,9 +109,14 @@ export async function POST(request: Request) {
       },
     };
 
-    const resonance = userId ? await getResonanceWeightsProfile(userId) : emptyResonanceProfile;
+    const resonance =
+      !personaNeutral && userId
+        ? await getResonanceWeightsProfile(userId)
+        : emptyResonanceProfile;
 
-    const weightedEvents = applyPlanetResonanceWeights(predictive.events, resonance.multipliers);
+    const weightedEvents = personaNeutral
+      ? predictive.events
+      : applyPlanetResonanceWeights(predictive.events, resonance.multipliers);
     const sortedEvents = [...weightedEvents].sort((a, b) => b.scores.intensity - a.scores.intensity);
     const calibrationProvenance = {
       feedbackCount: resonance.summary.feedbackCount,
@@ -139,6 +154,7 @@ export async function POST(request: Request) {
       success: true,
       source,
       data: {
+        ...(personaNeutral ? { personaNeutral: true } : {}),
         timezoneOffsetHours: appliedOffsetHours,
         explainability: packet,
         calibrationProvenance,

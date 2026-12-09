@@ -1,4 +1,5 @@
 export { assembleAtmosphereInput } from '@/lib/atmosphere/assemble-input';
+export { adaptAtmosphereSources } from '@/lib/atmosphere/adapters';
 export { computeAtmosphere } from '@/lib/atmosphere/compute';
 export { buildAtmosphereConfluenceSignals, computeAtmosphereConfluence } from '@/lib/atmosphere/confluence';
 export {
