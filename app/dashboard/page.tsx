@@ -20,6 +20,10 @@ import { IdentityPatternCard } from '@/components/astrology/IdentityPatternCard'
 import { ProgressPathCard } from '@/components/astrology/ProgressPathCard';
 import { DailyOraclePulse } from '@/components/astrology/DailyOraclePulse';
 import { TodayOracleCard } from '@/components/astrology/TodayOracleCard';
+import {
+  DashboardExperienceTabs,
+  type DashboardExperienceTab,
+} from '@/components/dashboard/DashboardExperienceTabs';
 import { PatternMirrorPanel } from '@/components/astrology/PatternMirrorPanel';
 import QuestLog from '@/components/astrology/QuestLog';
 import { DeepDivePanel } from '@/components/DeepDivePanel';
@@ -142,6 +146,7 @@ export default function UnifiedDashboard() {
   const [todayOracleError, setTodayOracleError] = useState<string | null>(null);
   const [wheelData, setWheelData] = useState<ChartData | null>(null);
   const [activeSection, setActiveSection] = useState<'wheel' | 'interpretation' | 'forecast' | 'transits' | 'lifearc' | 'personality' | 'stormradar'>('wheel');
+  const [dashboardTab, setDashboardTab] = useState<DashboardExperienceTab>('weather');
   // Life Arc mode removed - now just raw timeline
   const [lifeArcView, setLifeArcView] = useState<'timeline' | 'prose'>('timeline');
   const [interpretMode, setInterpretMode] = useState<'grok' | 'traditional'>('grok');
@@ -151,6 +156,7 @@ export default function UnifiedDashboard() {
   const [questLogEnabled, setQuestLogEnabled] = useState(true); // ON by default
   const [clarityMode, setClarityMode] = useState(true); // Plain English mode — ON by default
   const focusPanelRef = useRef<HTMLDivElement | null>(null);
+  const weatherSectionRef = useRef<HTMLDivElement | null>(null);
   const chartSectionRef = useRef<HTMLDivElement | null>(null);
   const weeklySectionRef = useRef<HTMLDivElement | null>(null);
   const personalitySectionRef = useRef<HTMLDivElement | null>(null);
@@ -1540,6 +1546,17 @@ export default function UnifiedDashboard() {
     ref.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
+  const navigateDashboardTab = (tab: DashboardExperienceTab) => {
+    setDashboardTab(tab);
+    const target =
+      tab === 'weather'
+        ? weatherSectionRef
+        : tab === 'forecast'
+          ? forecastSectionRef
+          : chartSectionRef;
+    scrollToBlock(target);
+  };
+
   const clearNavigatorCollapseTimer = useCallback(() => {
     if (navigatorCollapseTimerRef.current) {
       clearTimeout(navigatorCollapseTimerRef.current);
@@ -1708,6 +1725,13 @@ export default function UnifiedDashboard() {
                 </button>
               </div>
             </motion.div>
+
+            <DashboardExperienceTabs
+              activeTab={dashboardTab}
+              onWeather={() => navigateDashboardTab('weather')}
+              onForecast={() => navigateDashboardTab('forecast')}
+              onYou={() => navigateDashboardTab('you')}
+            />
 
             {chartData ? (
               <motion.section
@@ -2218,6 +2242,7 @@ export default function UnifiedDashboard() {
             ) : null}
 
             <motion.section
+              ref={weatherSectionRef}
               className="mb-10"
               initial={{ opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
