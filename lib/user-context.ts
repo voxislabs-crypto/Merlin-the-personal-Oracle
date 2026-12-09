@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { prisma } from '@/lib/prisma';
+import { isPrismaStoreUnavailableError } from '@/lib/prisma-errors';
 
 export interface PersistentUserContextSnapshot {
   userId: string;
@@ -49,9 +50,22 @@ function parseGoals(goalsJson?: string | null): string[] {
 }
 
 export async function getUserContextSnapshot(userId: string): Promise<PersistentUserContextSnapshot | null> {
-  const record = await prisma.userContextSnapshot.findUnique({
-    where: { userId },
-  });
+  let record;
+
+  try {
+    record = await prisma.userContextSnapshot.findUnique({
+      where: { userId },
+    });
+  } catch (error) {
+    if (isPrismaStoreUnavailableError(error)) {
+      console.warn(
+        '[UserContext] Database unavailable (expected on Vercel without Postgres); continuing without context.',
+        error instanceof Error ? error.message.slice(0, 120) : error
+      );
+      return null;
+    }
+    throw error;
+  }
 
   if (!record) return null;
 
@@ -136,9 +150,12 @@ export async function upsertUserContextSnapshot(input: UserContextInput): Promis
     }
   }
 
-  const record = await prisma.userContextSnapshot.upsert({
-    where: { userId: input.userId },
-    create: {
+  let record;
+
+  try {
+    record = await prisma.userContextSnapshot.upsert({
+      where: { userId: input.userId },
+      create: {
       userId: input.userId,
       situation: input.situation?.trim() || '',
       mood: input.mood?.trim() || '',
@@ -154,8 +171,31 @@ export async function upsertUserContextSnapshot(input: UserContextInput): Promis
       interactionCount: input.interactionCount,
       lastInteractionAt: input.lastInteractionAt ? new Date(input.lastInteractionAt) : undefined,
     },
-    update: updateData,
-  });
+      update: updateData,
+    });
+  } catch (error) {
+    if (isPrismaStoreUnavailableError(error)) {
+      console.warn('[UserContext] Database unavailable; skipping context upsert.');
+      return {
+        userId: input.userId,
+        situation: input.situation?.trim() || '',
+        mood: input.mood?.trim() || '',
+        goals: normalizedGoals || [],
+        lastFeedbackNotes: input.lastFeedbackNotes?.trim() || '',
+        oracleTonePreset: input.oracleTonePreset,
+        archetypeName: input.archetypeName,
+        patternSignature: input.patternSignature,
+        coreContradiction: input.coreContradiction,
+        arcPath: input.arcPath,
+        arcLevel: input.arcLevel,
+        arcXp: input.arcXp,
+        interactionCount: input.interactionCount,
+        lastInteractionAt: input.lastInteractionAt,
+        updatedAt: new Date().toISOString(),
+      };
+    }
+    throw error;
+  }
 
   return {
     userId: record.userId,

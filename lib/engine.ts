@@ -25,19 +25,8 @@ import {
   getElectionalWindows,
   calculateLunarPhase,
 } from "./astrology/advanced";
-import { calculateBirthChart as calculateFallbackBirthChart } from "./engine-fallback";
-
-// Function to safely get sweph at runtime (not at module load time)
-function getSweph() {
-  try {
-    const s = require("sweph");
-    console.log("[engine.getSweph] ✓ sweph loaded successfully at runtime");
-    return s;
-  } catch (error) {
-    console.warn("[engine.getSweph] ✗ Cannot load sweph at runtime:", String(error).slice(0, 150));
-    return null;
-  }
-}
+import { EphemerisUnavailableError, swissChartMetadata } from "@/lib/chart-provenance";
+import { getSweph } from "@/lib/sweph-runtime";
 
 export const normalizeAngle = (deg: number): number =>
   ((deg % 360) + 360) % 360;
@@ -88,6 +77,14 @@ const calculateHouses = (jd: number, lat: number, lon: number) => {
     };
   }
   const hsys = "P"; // Placidus
+  if (typeof sweph.houses_ex !== 'function') {
+    console.warn("[engine.calculateHouses] houses_ex unavailable, using fallback");
+    return {
+      houses: [],
+      ascendant: { longitude: 0, sign: "Aries", degree: 0, minute: 0 },
+      mc: { longitude: 0, sign: "Aries", degree: 0, minute: 0 },
+    };
+  }
   const houseResult = sweph.houses_ex(jd, 0, lat, lon, "P");
 
   const houses = (houseResult as any).data?.houses || (houseResult as any).house || [];
@@ -220,7 +217,8 @@ export const calculateNatalPositions = (
 
   const positions = planets.map((planet) => {
     try {
-      const result = sweph.calc_ut(jd, planet.id, sweph.constants.SEFLG_SWIEPH);
+      const flags = (sweph.constants.SEFLG_SWIEPH || 2) | (sweph.constants.SEFLG_SPEED || 256);
+      const result = sweph.calc_ut(jd, planet.id, flags);
       console.log(`[engine] calc_ut for ${planet.name}: flag=${result.flag}, longitude=${result.data?.[0]}`);
       if (result.flag < 1) {
         console.error(`[engine] calc_ut failed for ${planet.name}: flag=${result.flag}`);
@@ -230,6 +228,7 @@ export const calculateNatalPositions = (
       const longitude = result.data[0];
       const latitude = result.data[1];
       const distance = result.data[2];
+      const speed = typeof result.data[3] === 'number' ? result.data[3] : 0;
       const normalized = normalizeAngle(longitude);
       const zodiac = getZodiacPosition(normalized);
 
@@ -238,6 +237,8 @@ export const calculateNatalPositions = (
         longitude: normalized,
         latitude,
         distance,
+        speed,
+        retrograde: speed < 0,
         ...zodiac,
       };
     } catch (planetError) {
@@ -275,12 +276,14 @@ const calculatePlanets = (jd: number): PlanetPosition[] => {
   ];
 
   return planets.map((planet) => {
-    const result = sweph.calc_ut(jd, planet.id, sweph.constants.SEFLG_SWIEPH);
+    const flags = (sweph.constants.SEFLG_SWIEPH || 2) | (sweph.constants.SEFLG_SPEED || 256);
+    const result = sweph.calc_ut(jd, planet.id, flags);
     if (result.flag < 1) throw new Error(`Failed ${planet.name}`);
 
     const longitude = result.data[0];
     const latitude = result.data[1];
     const distance = result.data[2];
+    const speed = typeof result.data[3] === 'number' ? result.data[3] : 0;
     const normalized = normalizeAngle(longitude);
     const zodiac = getZodiacPosition(normalized);
 
@@ -289,6 +292,8 @@ const calculatePlanets = (jd: number): PlanetPosition[] => {
       longitude: normalized,
       latitude,
       distance,
+      speed,
+      retrograde: speed < 0,
       ...zodiac,
     };
   });
@@ -316,10 +321,9 @@ export const calculateBirthChart = (
 ): BirthChartData => {
   const sweph = getSweph();
   
-  // If sweph not available, use fallback
   if (!sweph) {
-    console.warn("[engine.calculateBirthChart] sweph not available, using fallback");
-    return calculateFallbackBirthChart(birthDate, birthTime || "12:00", lat, lon);
+    console.warn("[engine.calculateBirthChart] sweph not available");
+    throw new EphemerisUnavailableError();
   }
 
   console.log("[engine.calculateBirthChart] starting with:", { birthDate, birthTime, lat, lon });
@@ -374,43 +378,45 @@ export const calculateBirthChart = (
     // Create Placidus house system for additional data
     houseSystemData = createPlacidusHouses(jd, lat, lon);
 
-    const houseResult = sweph.houses_ex(jd, 0, lat, lon, "P" as any);
-    const houseLongitudes = (houseResult as any).data?.houses || (houseResult as any).house || [];
-    // data.points[0] = Ascendant, data.points[1] = MC
-    const housePoints = (houseResult as any).data?.points || (houseResult as any).points || [];
+    if (typeof sweph.houses_ex === 'function') {
+      const houseResult = sweph.houses_ex(jd, 0, lat, lon, "P" as any);
+      const houseLongitudes = (houseResult as any).data?.houses || (houseResult as any).house || [];
+      // data.points[0] = Ascendant, data.points[1] = MC
+      const housePoints = (houseResult as any).data?.points || (houseResult as any).points || [];
 
-    houses = houseLongitudes.map((cusp: any, i: number) => {
-      const { sign, degree, minute } = getZodiacPosition(Number(cusp));
-      return {
-        house: i + 1,
-        position: Number(cusp),
-        sign,
-        degree,
-        minute,
-        longitude: Number(cusp),
-      };
-    });
-
-    // Add house positions to planets
-    const planetsWithHouses = planetsWithDignities.map((planet) => {
-      const house = houses.find((h) => {
-        const nextHouse = houses[(houses.indexOf(h) + 1) % 12];
-        return (
-          planet.longitude >= (h.position ?? 0) &&
-          planet.longitude < (nextHouse?.position ?? 360)
-        );
+      houses = houseLongitudes.map((cusp: any, i: number) => {
+        const { sign, degree, minute } = getZodiacPosition(Number(cusp));
+        return {
+          house: i + 1,
+          position: Number(cusp),
+          sign,
+          degree,
+          minute,
+          longitude: Number(cusp),
+        };
       });
-      return { ...planet, house: house?.house || 1 };
-    });
-    // Update reference to include house assignments
-    planetsWithDignities = planetsWithHouses;
 
-    // Derive Ascendant and MC from houses_ex points (avoids invalid calc_ut usage)
-    const ascLong = normalizeAngle(Number(housePoints[0]) || 0);
-    const mcLong = normalizeAngle(Number(housePoints[1]) || 0);
+      // Add house positions to planets
+      const planetsWithHouses = planetsWithDignities.map((planet) => {
+        const house = houses.find((h) => {
+          const nextHouse = houses[(houses.indexOf(h) + 1) % 12];
+          return (
+            planet.longitude >= (h.position ?? 0) &&
+            planet.longitude < (nextHouse?.position ?? 360)
+          );
+        });
+        return { ...planet, house: house?.house || 1 };
+      });
+      // Update reference to include house assignments
+      planetsWithDignities = planetsWithHouses;
 
-    ascendant = { longitude: ascLong, ...getZodiacPosition(ascLong) };
-    mc = { longitude: mcLong, ...getZodiacPosition(mcLong) };
+      // Derive Ascendant and MC from houses_ex points (avoids invalid calc_ut usage)
+      const ascLong = normalizeAngle(Number(housePoints[0]) || 0);
+      const mcLong = normalizeAngle(Number(housePoints[1]) || 0);
+
+      ascendant = { longitude: ascLong, ...getZodiacPosition(ascLong) };
+      mc = { longitude: mcLong, ...getZodiacPosition(mcLong) };
+    }
   }
 
   // Calculate aspects
@@ -523,6 +529,7 @@ export const calculateBirthChart = (
       coordinates:
         lat !== undefined && lon !== undefined ? { lat, lon } : undefined,
     },
+    metadata: swissChartMetadata(),
   };
   } catch (error) {
     console.error("[engine.calculateBirthChart] Fatal error:", error);

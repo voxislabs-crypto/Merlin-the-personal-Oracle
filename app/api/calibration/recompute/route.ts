@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { auth } from '@clerk/nextjs/server';
 
 import { recomputeCalibrationProfile } from '@/lib/astrology/feedback/calibration';
+import { recomputeAtmospherePatterns } from '@/lib/atmosphere/pattern-store.server';
 import { logInteractionEvent } from '@/lib/pattern-mirror';
 import { prisma } from '@/lib/prisma';
 
@@ -35,11 +36,17 @@ export async function POST(request: Request) {
       return NextResponse.json({ success: false, error: 'Forbidden' }, { status: 403 });
     }
 
-    const result = await recomputeCalibrationProfile({
-      userId: targetUserId,
-      days: body.days,
-      minSamples: body.minSamples,
-    });
+    const [result, patternResult] = await Promise.all([
+      recomputeCalibrationProfile({
+        userId: targetUserId,
+        days: body.days,
+        minSamples: body.minSamples,
+      }),
+      recomputeAtmospherePatterns({
+        userId: targetUserId,
+        days: body.days,
+      }),
+    ]);
 
     const previousRun = await prisma.userInteractionEvent.findFirst({
       where: {
@@ -75,10 +82,21 @@ export async function POST(request: Request) {
         modifierCount: Object.keys(result.modifiers || {}).length,
         modifiers: result.modifiers,
         modifierDelta,
+        patternCount: patternResult.patternCount,
+        patternSamples: {
+          feedback: patternResult.feedbackSamples,
+          checkins: patternResult.checkinSamples,
+        },
       },
     });
 
-    return NextResponse.json({ success: true, data: result });
+    return NextResponse.json({
+      success: true,
+      data: {
+        ...result,
+        patterns: patternResult,
+      },
+    });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unknown error';
     return NextResponse.json({ success: false, error: message }, { status: 500 });

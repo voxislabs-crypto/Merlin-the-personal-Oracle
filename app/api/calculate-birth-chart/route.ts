@@ -2,7 +2,14 @@
 import { NextResponse } from 'next/server';
 import { calculateBirthChart as calculateSwissBirthChart } from '@/lib/engine';
 import { calculateBirthChart as calculateFallbackBirthChart } from '@/lib/engine-fallback';
+import { EphemerisUnavailableError, readChartCalculationSource } from '@/lib/chart-provenance';
 import { getMBTIDual } from '@/lib/personality/fusion';
+import {
+  consumeChartQuota,
+  getChartQuotaStatus,
+  chartQuotaDeniedResponse,
+  natalFingerprintFromInput,
+} from '@/lib/chart-quota';
 
 type ChartSource = 'swiss-real' | 'mock-fallback';
 
@@ -32,7 +39,12 @@ function normalizeUtcBirth(
   return { utcBirthDate, utcBirthTime, appliedOffsetHours: offsetHours };
 }
 
-function tagSourceMetadata(chartData: any, source: ChartSource, timezoneOffsetHours: number | null) {
+function tagSourceMetadata(
+  chartData: any,
+  source: ChartSource,
+  timezoneOffsetHours: number | null,
+  extras?: { inputBirthDate?: string; inputBirthTime?: string; utcBirthDate?: string; utcBirthTime?: string },
+) {
   return {
     ...chartData,
     metadata: {
@@ -40,6 +52,10 @@ function tagSourceMetadata(chartData: any, source: ChartSource, timezoneOffsetHo
       calculationSource: source,
       ephemeris: source === 'swiss-real' ? 'Swiss real' : 'Mock',
       timezoneOffsetHours,
+      ...(extras?.inputBirthDate ? { inputBirthDate: extras.inputBirthDate } : {}),
+      ...(extras?.inputBirthTime ? { inputBirthTime: extras.inputBirthTime } : {}),
+      ...(extras?.utcBirthDate ? { utcBirthDate: extras.utcBirthDate } : {}),
+      ...(extras?.utcBirthTime ? { utcBirthTime: extras.utcBirthTime } : {}),
     },
   };
 }
@@ -48,13 +64,43 @@ function tagSourceMetadata(chartData: any, source: ChartSource, timezoneOffsetHo
 export async function POST(request: Request) {
   try {
     const body = await request.json();
-    const { birthDate, birthTime, lat, lon, timezoneOffset } = body;
+    const { birthDate, birthTime, lat, lon, timezoneOffset, purpose } = body;
+    const isLandingPreview = purpose === 'landing-preview';
     
     console.log('[API] Calculate birth chart request:', { birthDate, birthTime, lat, lon });
     
     if (!birthDate || !birthTime || lat === undefined || lon === undefined) {
       console.error('[API] Missing required parameters:', { birthDate, birthTime, lat, lon });
       return NextResponse.json({ success: false, error: 'Missing required parameters' }, { status: 400 });
+    }
+
+    // Unique-natal cap (anti household sharing). Same birth data is free.
+    // Synastry partner charts are not a second household natal — don't consume a slot.
+    // Landing preview is one anonymous result so visitors can see their chart before signup.
+    const isSynastry = purpose === 'synastry';
+    const fingerprint = natalFingerprintFromInput({ birthDate, birthTime, lat, lon });
+    let chartQuota: Awaited<ReturnType<typeof consumeChartQuota>> | Awaited<ReturnType<typeof getChartQuotaStatus>>;
+    if (isLandingPreview) {
+      chartQuota = {
+        allowed: true,
+        rebuildOwn: true,
+        tier: 'free',
+        limit: 0,
+        used: 0,
+        remaining: 0,
+      };
+    } else if (isSynastry) {
+      chartQuota = await getChartQuotaStatus();
+    } else {
+      chartQuota = await consumeChartQuota(fingerprint);
+    }
+    if (!isLandingPreview && !isSynastry && !chartQuota.allowed) {
+      const denied = chartQuotaDeniedResponse(chartQuota);
+      return NextResponse.json(denied.body, { status: denied.status });
+    }
+    if (!isLandingPreview && isSynastry && chartQuota.code === 'CHART_AUTH_REQUIRED') {
+      const denied = chartQuotaDeniedResponse(chartQuota);
+      return NextResponse.json(denied.body, { status: denied.status });
     }
 
     const isNorfolkValidationInput =
@@ -85,6 +131,13 @@ export async function POST(request: Request) {
       lon,
     });
 
+    const birthClockMeta = {
+      inputBirthDate: birthDate,
+      inputBirthTime: birthTime,
+      utcBirthDate,
+      utcBirthTime,
+    };
+
     // Prefer local Swiss Ephemeris engine
     try {
       console.log('[API] Attempting Swiss engine calculation...');
@@ -93,7 +146,11 @@ export async function POST(request: Request) {
         utcBirthTime,
         lat,
         lon,
-        { includeTransits: false }
+        {
+          includeTransits: isLandingPreview,
+          includeProgressed: !isLandingPreview,
+          includeElectional: !isLandingPreview,
+        }
       );
 
       const moonSign = swissData?.positions?.find((p: any) => p.name === 'Moon')?.sign;
@@ -108,12 +165,21 @@ export async function POST(request: Request) {
         });
       }
 
+      if (readChartCalculationSource(swissData) === 'mock-fallback') {
+        throw new EphemerisUnavailableError('Swiss engine returned a demo chart');
+      }
+
       console.log('[API] ✓ Swiss engine success, moonSign:', moonSign);
-      const taggedSwissData = tagSourceMetadata(swissData, 'swiss-real', appliedOffsetHours);
+      const taggedSwissData = tagSourceMetadata(swissData, 'swiss-real', appliedOffsetHours, birthClockMeta);
       const mbtiDual = getMBTIDual(taggedSwissData);
       return NextResponse.json({
         success: true,
         source: 'swiss-real',
+        quota: {
+          limit: chartQuota.limit,
+          used: chartQuota.used,
+          remaining: chartQuota.remaining,
+        },
         data: {
           ...taggedSwissData,
           personalitySnapshot: {
@@ -132,11 +198,16 @@ export async function POST(request: Request) {
         const chartData = calculateFallbackBirthChart(utcBirthDate, utcBirthTime, lat, lon);
         const fallbackMoon = chartData?.positions?.find((p: any) => p.name === 'Moon')?.sign;
         console.log('[API] ✓ Fallback engine success, moonSign:', fallbackMoon);
-        const taggedFallbackData = tagSourceMetadata(chartData, 'mock-fallback', appliedOffsetHours);
+        const taggedFallbackData = tagSourceMetadata(chartData, 'mock-fallback', appliedOffsetHours, birthClockMeta);
         const mbtiDual = getMBTIDual(taggedFallbackData);
         return NextResponse.json({
           success: true,
           source: 'mock-fallback',
+          quota: {
+            limit: chartQuota.limit,
+            used: chartQuota.used,
+            remaining: chartQuota.remaining,
+          },
           data: {
             ...taggedFallbackData,
             personalitySnapshot: {

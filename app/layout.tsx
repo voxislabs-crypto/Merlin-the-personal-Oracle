@@ -5,7 +5,7 @@ import { PWAInstaller } from '@/components/PWAInstaller';
 import './globals.css';
 import type { Metadata, Viewport } from 'next';
 
-const rawUrl = process.env.NEXT_PUBLIC_URL || 'https://merlin-oracle.com';
+const rawUrl = process.env.NEXT_PUBLIC_URL || 'https://merlin-the-personal-oracle-chi.vercel.app';
 const siteUrl = rawUrl.startsWith('http') ? rawUrl : `https://${rawUrl}`;
 
 export const viewport: Viewport = {
@@ -19,23 +19,20 @@ export const viewport: Viewport = {
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
   title: {
-    default: 'Merlin - Professional Astrology Birth Chart Calculator',
-    template: '%s | Merlin Oracle'
+    default: 'Merlin — Daily Reflection Companion',
+    template: '%s | Merlin'
   },
-  description: 'Professional-grade astrology birth charts with Swiss Ephemeris precision. Calculate your natal chart, daily forecasts, transit tracking, and MBTI personality insights with monthly or lifetime access.',
+  description:
+    'A personalized daily reflection companion that uses astrology as its symbolic framework. Scores are heuristic intensity, not probabilities.',
   keywords: [
+    'daily reflection',
+    'symbolic astrology',
     'birth chart calculator',
-    'astrology chart',
     'natal chart',
     'Swiss Ephemeris',
     'astrology app',
-    'daily horoscope',
-    'transit tracking',
-    'MBTI astrology',
-    'personality astrology',
-    'professional astrology',
-    'accurate birth chart',
-    'life forecast'
+    'chart archetypes',
+    'life weather',
   ],
   authors: [{ name: 'Merlin Oracle' }],
   creator: 'Merlin Oracle',
@@ -60,21 +57,21 @@ export const metadata: Metadata = {
     locale: 'en_US',
     url: siteUrl,
     siteName: 'Merlin Oracle',
-    title: 'Merlin - Professional Astrology That Doesn\'t Lie',
-    description: 'Swiss Ephemeris precision meets MBTI insights. Calculate your birth chart, track daily transits, and unlock your cosmic blueprint with monthly or lifetime access.',
+    title: 'Merlin — Know how today feels for you',
+    description: 'Merlin reads your real birth chart and tells you how the current planetary weather is actually going to feel for you — including when storms are coming and what to do about them.',
     images: [
       {
         url: '/og-image.svg',
         width: 1200,
         height: 630,
-        alt: 'Merlin - Your Personal Oracle',
+        alt: 'Merlin — personalized life weather',
       },
     ],
   },
   twitter: {
     card: 'summary_large_image',
-    title: 'Merlin - Professional Astrology Birth Chart Calculator',
-    description: 'Swiss Ephemeris precision. Daily forecasts. Transit tracking. MBTI integration. Monthly or lifetime access.',
+    title: 'Merlin — Personalized Life Weather',
+    description: 'Merlin reads your real birth chart and tells you how the current planetary weather is actually going to feel for you — including when storms are coming and what to do about them.',
     images: ['/og-image.svg'],
     creator: '@merlinoracle',
   },
@@ -129,7 +126,7 @@ export default function RootLayout({
                   ratingValue: '4.9',
                   ratingCount: '247',
                 },
-                description: 'Professional astrology birth chart calculator with Swiss Ephemeris precision, daily forecasts, and MBTI personality integration.',
+                description: 'Merlin reads your real birth chart and tells you how the current planetary weather is actually going to feel for you — including when storms are coming and what to do about them.',
               }),
             }}
           />

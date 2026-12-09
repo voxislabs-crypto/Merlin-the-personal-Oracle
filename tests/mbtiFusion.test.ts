@@ -3,7 +3,7 @@
  * Validates MBTI calculation logic with known chart configurations
  */
 
-import { computeMBTI } from '../lib/astrology/mbtiFusion';
+import { computeMBTI, computeMBTIDual, computeMBTIDualReads } from '../lib/astrology/mbtiFusion';
 import type { BirthChartData } from '../types/astrology';
 
 describe('MBTI Fusion', () => {
@@ -102,6 +102,130 @@ describe('MBTI Fusion', () => {
     expect(result.breakdown.j_p).toBe('P'); // Gemini Saturn (mutable)
     
     console.log('ENFP Test Result:', result);
+  });
+
+  test('does not overwrite INFP firmware as INFJ', () => {
+    const infpChart: Partial<BirthChartData> = {
+      positions: [
+        { name: 'Sun', sign: 'Pisces', longitude: 345, latitude: 0, distance: 1, degree: 15, minute: 0, house: 10 },
+        { name: 'Moon', sign: 'Pisces', longitude: 340, latitude: 0, distance: 1, degree: 10, minute: 0, house: 10 },
+        { name: 'Mercury', sign: 'Pisces', longitude: 350, latitude: 0, distance: 1, degree: 20, minute: 0, house: 10 },
+        { name: 'Venus', sign: 'Cancer', longitude: 105, latitude: 0, distance: 1, degree: 15, minute: 0, house: 2 },
+        { name: 'Mars', sign: 'Sagittarius', longitude: 255, latitude: 0, distance: 1, degree: 15, minute: 0, house: 7 },
+        { name: 'Saturn', sign: 'Gemini', longitude: 75, latitude: 0, distance: 1, degree: 15, minute: 0, house: 1 },
+        { name: 'Neptune', sign: 'Pisces', longitude: 345, latitude: 0, distance: 1, degree: 15, minute: 0, house: 10 },
+        { name: 'True Node', sign: 'Pisces', longitude: 340, latitude: 0, distance: 0, degree: 10, minute: 0, house: 10 },
+      ],
+      houses: [],
+      aspects: [],
+      ascendant: { longitude: 105, sign: 'Cancer', degree: 15, minute: 0 },
+      mc: { longitude: 15, sign: 'Aries', degree: 15, minute: 0 },
+    };
+
+    const dual = computeMBTIDual(infpChart as BirthChartData);
+    expect(dual.firmware.type).toBe('INFP');
+    expect(dual.type).toBe(dual.firmware.type);
+    expect(dual.type).not.toBe('INFJ');
+  });
+
+  test('uses planets when positions is an empty array (not ?? fallback)', () => {
+    const planets = [
+      { name: 'Sun', sign: 'Leo', longitude: 141, latitude: 0, distance: 1, degree: 21, minute: 0, house: 10 },
+      { name: 'Moon', sign: 'Scorpio', longitude: 221, latitude: 0, distance: 1, degree: 11, minute: 0, house: 1 },
+      { name: 'Mercury', sign: 'Virgo', longitude: 168, latitude: 0, distance: 1, degree: 18, minute: 0, house: 11 },
+    ];
+    const emptyPositions = computeMBTIDual({
+      positions: [],
+      planets,
+      houses: [],
+      aspects: [],
+      ascendant: { longitude: 210, sign: 'Scorpio', degree: 0, minute: 0 },
+      mc: { longitude: 120, sign: 'Leo', degree: 0, minute: 0 },
+    } as BirthChartData);
+    const fromPlanets = computeMBTIDual({
+      positions: planets,
+      planets,
+      houses: [],
+      aspects: [],
+      ascendant: { longitude: 210, sign: 'Scorpio', degree: 0, minute: 0 },
+      mc: { longitude: 120, sign: 'Leo', degree: 0, minute: 0 },
+    } as BirthChartData);
+
+    expect(emptyPositions.firmware.type).toBe(fromPlanets.firmware.type);
+    expect(emptyPositions.firmware.breakdown.j_p).toBe('J');
+  });
+
+  test('Leo Sun is an E vote, not an I default when Moon and Asc are E', () => {
+    const leoOutgoing: Partial<BirthChartData> = {
+      positions: [
+        { name: 'Sun', sign: 'Leo', longitude: 135, latitude: 0, distance: 1, degree: 15, minute: 0, house: 10 },
+        { name: 'Moon', sign: 'Aries', longitude: 15, latitude: 0, distance: 1, degree: 15, minute: 0, house: 5 },
+        { name: 'Mercury', sign: 'Gemini', longitude: 75, latitude: 0, distance: 1, degree: 15, minute: 0, house: 9 },
+        { name: 'Venus', sign: 'Leo', longitude: 140, latitude: 0, distance: 1, degree: 20, minute: 0, house: 10 },
+        { name: 'Mars', sign: 'Sagittarius', longitude: 255, latitude: 0, distance: 1, degree: 15, minute: 0, house: 2 },
+      ],
+      houses: [],
+      aspects: [],
+      ascendant: { longitude: 75, sign: 'Gemini', degree: 15, minute: 0 },
+      mc: { longitude: 345, sign: 'Pisces', degree: 15, minute: 0 },
+    };
+
+    const dual = computeMBTIDual(leoOutgoing as BirthChartData);
+    expect(dual.firmware.breakdown.e_i).toBe('E');
+    expect(dual.firmware.breakdown.reasoning.extraversion.join(' ')).toMatch(/Sun: E \(20%\)/);
+    expect(dual.firmware.breakdown.reasoning.extraversion.join(' ')).not.toMatch(/HARD LOCK|only when Moon AND Asc/);
+  });
+
+  test('firmware E/I is Moon 35 / Asc 25 / Sun 20 / Mercury 20 with no Scorpio or Leo special case', () => {
+    const result = computeMBTIDual({
+      positions: [
+        { name: 'Sun', sign: 'Leo', longitude: 141, latitude: 0, distance: 1, degree: 21, minute: 0, house: 10 },
+        { name: 'Moon', sign: 'Scorpio', longitude: 221, latitude: 0, distance: 1, degree: 11, minute: 0, house: 1 },
+        { name: 'Mercury', sign: 'Virgo', longitude: 168, latitude: 0, distance: 1, degree: 18, minute: 0, house: 11 },
+      ],
+      houses: [],
+      aspects: [],
+      ascendant: { longitude: 210, sign: 'Scorpio', degree: 0, minute: 0 },
+      mc: { longitude: 120, sign: 'Leo', degree: 0, minute: 0 },
+    } as BirthChartData);
+
+    const eiReason = result.firmware.breakdown.reasoning.extraversion.join(' ');
+    expect(result.firmware.breakdown.e_i).toBe('I');
+    expect(eiReason).toMatch(/Moon: I \(35%\)/);
+    expect(eiReason).toMatch(/Asc: I \(25%\)/);
+    expect(eiReason).toMatch(/Sun: E \(20%\)/);
+    expect(eiReason).toMatch(/Mercury: I \(20%\)/);
+    expect(eiReason).toMatch(/I 0\.80 vs E 0\.20/);
+    expect(eiReason).not.toMatch(/HARD LOCK|only when Moon AND Asc/);
+  });
+
+  test('retrograde overlay only changes firmware when enabled', () => {
+    const chart = {
+      ...intjChart,
+      positions: (intjChart.positions || []).map((planet) =>
+        planet.name === 'Venus' || planet.name === 'Neptune'
+          ? { ...planet, retrograde: true }
+          : planet
+      ),
+    } as BirthChartData;
+
+    const off = computeMBTIDual(chart);
+    const on = computeMBTIDual(chart, { retrogradeOverlay: true });
+
+    expect(off.hardware.type).toBe(on.hardware.type);
+    expect(off.firmware.breakdown.reasoning.intuition.join(' ')).not.toMatch(/Retrograde overlay/);
+    expect(on.firmware.breakdown.reasoning.intuition.join(' ')).toMatch(/Retrograde overlay/);
+    expect(on.firmware.type).not.toBe(off.firmware.type);
+
+    const reads = computeMBTIDualReads(chart);
+    expect(reads.base.firmware.type).toBe(off.firmware.type);
+    expect(reads.rx.firmware.type).toBe(on.firmware.type);
+    expect(reads.rx.hardware.type).toBe(reads.base.hardware.type);
+  });
+
+  test('keeps firmware as the listed core type (no INFJ letter-count override)', () => {
+    const dual = computeMBTIDual(intjChart as BirthChartData);
+    expect(dual.type).toBe(dual.firmware.type);
   });
 
   test('includes reasoning for each dimension', () => {

@@ -3,6 +3,7 @@
 import React from 'react';
 import { motion } from 'framer-motion';
 import { PlanetPosition } from '@/types/astrology';
+import { getPlacementWhisper, ordinalHouse } from '@/lib/astrology/planet-placement';
 import {
   HoverCard,
   HoverCardContent,
@@ -14,6 +15,8 @@ interface PlacementsSidebarProps {
   className?: string;
   onAskContext?: (label: string, prompt: string) => void;
   selectedContextLabel?: string;
+  selectedPlanet?: string | null;
+  onPlanetSelect?: (name: string | null) => void;
 }
 
 /**
@@ -21,9 +24,24 @@ interface PlacementsSidebarProps {
  * Thin column. Small text. One paragraph below.
  * That's how you survive. That's how you shine.
  */
-export function PlacementsSidebar({ planets, className = '', onAskContext, selectedContextLabel }: PlacementsSidebarProps) {
-  // Filter to personal planets (Sun through Mars)
-  const personalPlanets = planets.filter(p => 
+const PLANET_DISPLAY_ORDER = [
+  'Sun', 'Moon', 'Mercury', 'Venus', 'Mars',
+  'Jupiter', 'Saturn', 'Uranus', 'Neptune', 'Pluto',
+];
+
+export function PlacementsSidebar({
+  planets,
+  className = '',
+  onAskContext,
+  selectedContextLabel,
+  selectedPlanet,
+  onPlanetSelect,
+}: PlacementsSidebarProps) {
+  const orderedPlanets = PLANET_DISPLAY_ORDER
+    .map((name) => planets.find((p) => p.name === name))
+    .filter((p): p is PlanetPosition => Boolean(p));
+
+  const personalPlanets = orderedPlanets.filter((p) =>
     ['Sun', 'Moon', 'Mercury', 'Venus', 'Mars'].includes(p.name)
   );
 
@@ -81,12 +99,13 @@ export function PlacementsSidebar({ planets, className = '', onAskContext, selec
         <h3 className="text-xs uppercase tracking-wider text-amber-400/60 font-bold mb-3">
           Placements
         </h3>
-        {personalPlanets.map((planet, index) => (
+        {orderedPlanets.map((planet, index) => (
           <HoverCard key={planet.name} openDelay={200}>
             <HoverCardTrigger asChild>
               {(() => {
                 const contextLabel = `${planet.name} in ${planet.sign}`;
-                const isSelected = selectedContextLabel === contextLabel;
+                const isWheelSelected = selectedPlanet === planet.name;
+                const isSelected = isWheelSelected || selectedContextLabel === contextLabel;
                 return (
               <motion.div
                 initial={{ opacity: 0, x: -10 }}
@@ -94,16 +113,19 @@ export function PlacementsSidebar({ planets, className = '', onAskContext, selec
                 transition={{ delay: index * 0.08, duration: 0.4 }}
                 className={`group flex items-baseline gap-2 rounded-md px-2 py-1 text-sm cursor-pointer transition-colors ${
                   isSelected
-                    ? 'bg-cyan-400/12 text-cyan-100 ring-1 ring-cyan-300/40'
+                    ? isWheelSelected
+                      ? 'bg-amber-400/15 text-amber-50 ring-1 ring-amber-400/45'
+                      : 'bg-cyan-400/12 text-cyan-100 ring-1 ring-cyan-300/40'
                     : 'hover:text-amber-200'
                 }`}
-                onClick={onAskContext ? () => onAskContext(contextLabel, `How does ${contextLabel} show up in my behavior and decisions?`) : undefined}
+                onClick={() => onPlanetSelect?.(planet.name)}
               >
                 <span className="text-amber-300 font-semibold min-w-[70px]">
                   {planet.name}:
                 </span>
                 <span className="text-slate-200">
                   {planet.sign}
+                  {planet.house ? ` · ${ordinalHouse(planet.house)}` : ''}
                 </span>
                 {onAskContext ? <span className={`ml-auto text-[10px] uppercase tracking-wide transition ${isSelected ? 'text-cyan-200/90' : 'text-cyan-200/0 group-hover:text-cyan-200/70'}`}>{isSelected ? 'Selected' : 'Ask'}</span> : null}
               </motion.div>
@@ -241,83 +263,4 @@ function getSignVerb(sign: string, planet: 'sun' | 'moon' | 'mercury' | 'venus' 
   return verbs[sign]?.[planet] || 'exists';
 }
 
-/**
- * Get deep whisper for each planet-sign combination
- * Not textbook. Heart.
- */
-function getPlacementWhisper(planet: string, sign: string): string {
-  const whispers: Record<string, Record<string, string>> = {
-    'Sun': {
-      'Aries': "You burn to be first. Not best. First. There's a difference.",
-      'Taurus': "You slow everything down until it becomes solid. That's power.",
-      'Gemini': 'You scatter yourself across a thousand interests. Collect the pieces later.',
-      'Cancer': "You protect what's soft. Even if it means hiding what shines.",
-      'Leo': 'You burn to be seen. Not admired. Understood.',
-      'Virgo': "You fix what's broken. Including yourself. Especially yourself.",
-      'Libra': "You want peace. But you'll go to war for it if you must.",
-      'Scorpio': 'You dig until you hit bone. Then you keep digging.',
-      'Sagittarius': 'You need the horizon. Walls make you sick.',
-      'Capricorn': "You climb because falling isn't an option. Never was.",
-      'Aquarius': "You see the future. It's lonely there. You go anyway.",
-      'Pisces': "You dissolve boundaries. Yours first. Then everyone else's."
-    },
-    'Moon': {
-      'Aries': 'Your heart is a fist. Quick to swing, quick to heal.',
-      'Taurus': 'You hold on. To everything. Even what hurts.',
-      'Gemini': 'Your feelings are moths. Fluttering, never landing.',
-      'Cancer': 'You remember everything. Every slight. Every kindness.',
-      'Leo': "You need applause for your feelings. That's not weakness. That's honesty.",
-      'Virgo': 'You count your feelings like pills. Measure. Manage. Rarely express.',
-      'Libra': "You feel in relation to others. Alone, you don't know what you feel.",
-      'Scorpio': 'Your emotions are a flood. You either drown or learn to breathe underwater.',
-      'Sagittarius': 'You escape your feelings by running toward the next thing.',
-      'Capricorn': "You bury feelings like treasure. Dig them up when it's safe. Never is.",
-      'Aquarius': 'You detach to survive. Then wonder why you feel nothing.',
-      'Pisces': "You absorb everyone's pain. Call it empathy. Call it drowning."
-    },
-    'Mercury': {
-      'Aries': 'You speak fire. Regret it later. Speak fire again.',
-      'Taurus': 'Your words are slow. Heavy. Built to last.',
-      'Gemini': "You rewrite the story every time you tell it. That's not lying. That's editing.",
-      'Cancer': 'You speak in memories. Past tense is your native tongue.',
-      'Leo': "Every word is a performance. You're not fake. You're just always on stage.",
-      'Virgo': 'You edit as you speak. Three sentences become one. One becomes silence.',
-      'Libra': 'You say what keeps the peace. Truth comes second.',
-      'Scorpio': 'You speak in codes. Only the worthy decipher.',
-      'Sagittarius': "You preach. Can't help it. The truth chose you, not the other way around.",
-      'Capricorn': 'Your words are scaffolding. Built to hold weight, not beauty.',
-      'Aquarius': 'You think sideways. The rest of us play catch-up.',
-      'Pisces': 'You speak in metaphors. Reality is too sharp for your tongue.'
-    },
-    'Venus': {
-      'Aries': 'You love like a match. Fast. Hot. Over.',
-      'Taurus': "You love slow and deep. Once you're in, you're in.",
-      'Gemini': 'You love with words. The body is secondary. The mind is everything.',
-      'Cancer': 'You love like home. Safe. Soft. Hard to leave.',
-      'Leo': "You love loudly. If it's quiet, it's not love.",
-      'Virgo': 'You love by fixing. Acts of service are your love language. All of them.',
-      'Libra': 'You love the idea of love. The person second.',
-      'Scorpio': "You love 'til it bleeds. Yours. Theirs. Doesn't matter.",
-      'Sagittarius': 'You love freedom more than the person. They need to understand that.',
-      'Capricorn': 'You earn love. Give love. But asking for love? Terrifying.',
-      'Aquarius': 'You love humanity. The individual? That\'s harder.',
-      'Pisces': "You love everyone. Including the ones who don't deserve it. Especially them."
-    },
-    'Mars': {
-      'Aries': 'You strike first. Ask questions later. Or never.',
-      'Taurus': "You move when you're ready. Not before. Pushing you makes it worse.",
-      'Gemini': 'You dart and weave. Fighting you is like fighting smoke.',
-      'Cancer': 'You fight for others. For yourself? That\'s harder.',
-      'Leo': "Every fight is theater. You're here to win and look good doing it.",
-      'Virgo': 'You sharpen the blade before you swing. Preparation is your weapon.',
-      'Libra': "You fight fair. Even when they don't. Especially when they don't.",
-      'Scorpio': "You strike from the shadows. By the time they see you, it's over.",
-      'Sagittarius': 'You fight for principles. People are secondary.',
-      'Capricorn': 'You conquer. Slowly. Methodically. Inevitably.',
-      'Aquarius': 'You rebel quietly. Then loudly. Then you disappear.',
-      'Pisces': "You avoid conflict. Until you can't. Then you dissolve."
-    }
-  };
 
-  return whispers[planet]?.[sign] || `${planet} in ${sign}. Rare. Intense. You.`;
-}

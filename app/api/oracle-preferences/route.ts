@@ -1,5 +1,6 @@
-import { auth, clerkClient } from '@clerk/nextjs/server';
+import { auth } from '@clerk/nextjs/server';
 import { NextResponse } from 'next/server';
+import { getClerkPublicMetadata, updateClerkPublicMetadata } from '@/lib/clerk-user-cache';
 
 type InterpretationMode = 'grok' | 'traditional';
 type OracleTonePreset = 'warm' | 'direct' | 'mystic' | 'strategic';
@@ -16,6 +17,7 @@ type OraclePreferences = {
   includeLikelihood?: boolean;
   ancientLayer?: boolean;
   prophecyPolishMode?: ProphecyPolishMode;
+  retrogradeOverlay?: boolean;
   updatedAt?: number;
 };
 
@@ -56,6 +58,9 @@ function sanitizePreferences(input: unknown): OraclePreferences {
   if (typeof value.ancientLayer === 'boolean') {
     preferences.ancientLayer = value.ancientLayer;
   }
+  if (typeof value.retrogradeOverlay === 'boolean') {
+    preferences.retrogradeOverlay = value.retrogradeOverlay;
+  }
   if (value.prophecyPolishMode === 'engine' || value.prophecyPolishMode === 'groq') {
     preferences.prophecyPolishMode = value.prophecyPolishMode;
   }
@@ -74,9 +79,8 @@ export async function GET() {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
     }
 
-    const client = await clerkClient();
-    const user = await client.users.getUser(userId);
-    const preferences = sanitizePreferences((user.publicMetadata as Record<string, unknown> | undefined)?.oraclePreferences);
+    const publicMetadata = await getClerkPublicMetadata(userId);
+    const preferences = sanitizePreferences(publicMetadata.oraclePreferences);
 
     return NextResponse.json({ success: true, data: preferences });
   } catch (error) {
@@ -95,9 +99,7 @@ export async function POST(request: Request) {
 
     const body = await request.json();
     const incoming = sanitizePreferences(body);
-    const client = await clerkClient();
-    const user = await client.users.getUser(userId);
-    const existingMetadata = (user.publicMetadata as Record<string, unknown> | undefined) || {};
+    const existingMetadata = await getClerkPublicMetadata(userId);
     const existingPreferences = sanitizePreferences(existingMetadata.oraclePreferences);
     const mergedPreferences: OraclePreferences = {
       ...existingPreferences,
@@ -105,11 +107,9 @@ export async function POST(request: Request) {
       updatedAt: Date.now(),
     };
 
-    await client.users.updateUser(userId, {
-      publicMetadata: {
-        ...existingMetadata,
-        oraclePreferences: mergedPreferences,
-      },
+    await updateClerkPublicMetadata(userId, {
+      ...existingMetadata,
+      oraclePreferences: mergedPreferences,
     });
 
     return NextResponse.json({ success: true, data: mergedPreferences });

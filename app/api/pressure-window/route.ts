@@ -2,11 +2,15 @@ import { NextResponse } from 'next/server';
 
 import { calculateBirthChart } from '@/lib/engine';
 import { calculateBirthChart as calculateBirthChartFallback } from '@/lib/engine-fallback';
+import { chartSourceOf } from '@/lib/chart-provenance';
 import { buildPredictiveTransitBundle } from '@/lib/astrology/predictive-transits';
-import { buildExplainabilityPacket } from '@/lib/astrology/pressure-engine';
+import { buildExplainabilityPacket, toTransitDrivers } from '@/lib/astrology/pressure-engine';
 import { applyPlanetResonanceWeights, getResonanceWeightsProfile } from '@/lib/astrology/resonance-weights';
-import type { BirthChartData, TransitDriver } from '@/types/astrology';
+import { computeDaySkyPressure } from '@/lib/atmosphere/global-pressure';
+import { getAtmospherePatternProfile } from '@/lib/atmosphere/pattern-store.server';
+import type { BirthChartData } from '@/types/astrology';
 import { validateFeatureAccess } from '@/lib/subscription-validation';
+import { calendarDateToLocalNoon, resolveForecastTargetDate } from '@/lib/datetime/local-calendar';
 
 function normalizeUtcBirth(birthDate: string, birthTime: string, timezoneOffset?: number) {
   if (typeof timezoneOffset !== 'number' || Number.isNaN(timezoneOffset)) {
@@ -30,18 +34,6 @@ function normalizeUtcBirth(birthDate: string, birthTime: string, timezoneOffset?
   return { utcBirthDate, utcBirthTime, appliedOffsetHours: offsetHours };
 }
 
-function toTransitDrivers(
-  events: Awaited<ReturnType<typeof buildPredictiveTransitBundle>>['events']
-): TransitDriver[] {
-  return events.slice(0, 3).map((event) => ({
-    transitId: event.eventId,
-    label: `${event.transit.transitingPlanet} ${event.transit.aspect} ${event.transit.natalPlanet}`,
-    strength: event.scores.intensity,
-    confidence: event.scores.confidence,
-    reason: event.narrative.whisper,
-  }));
-}
-
 export async function POST(request: Request) {
   const hasAccess = await validateFeatureAccess('canAccessTransits');
   if (!hasAccess) {
@@ -57,16 +49,7 @@ export async function POST(request: Request) {
 
   try {
     const body = await request.json();
-    const {
-      birthDate,
-      birthTime,
-      lat,
-      lon,
-      timezoneOffset,
-      mbtiType,
-      userId,
-      windowDays = 7,
-    } = body;
+    const { birthDate, birthTime, lat, lon, timezoneOffset, mbtiType, userId, windowDays = 30, clientDate } = body;
     const personaNeutral = body.personaNeutral === true;
 
     if (!birthDate || !birthTime) {
@@ -80,22 +63,25 @@ export async function POST(request: Request) {
     );
 
     let natalChart: BirthChartData;
-    let source: 'swiss-real' | 'mock-fallback' = 'swiss-real';
 
     try {
       natalChart = calculateBirthChart(utcBirthDate, utcBirthTime, lat || 0, lon || 0) as BirthChartData;
     } catch (error) {
-      source = 'mock-fallback';
       natalChart = calculateBirthChartFallback(utcBirthDate, utcBirthTime, lat || 0, lon || 0) as BirthChartData;
       console.warn('[PressureWindow] Swiss failed, using fallback:', error);
     }
+    const source = chartSourceOf(natalChart);
 
+    const targetDate = resolveForecastTargetDate(
+      typeof clientDate === 'string' ? clientDate : undefined,
+    );
     const predictive = await buildPredictiveTransitBundle({
       natalPlanets: natalChart.positions || [],
       birthDate,
       mbtiType: personaNeutral ? undefined : mbtiType,
       userId: personaNeutral ? undefined : userId,
       windowDays,
+      now: calendarDateToLocalNoon(targetDate),
     });
 
     const emptyResonanceProfile: Awaited<ReturnType<typeof getResonanceWeightsProfile>> = {
@@ -109,10 +95,18 @@ export async function POST(request: Request) {
       },
     };
 
-    const resonance =
-      !personaNeutral && userId
-        ? await getResonanceWeightsProfile(userId)
-        : emptyResonanceProfile;
+    const [resonance, patternProfile] = !personaNeutral && userId
+      ? await Promise.all([
+          getResonanceWeightsProfile(userId).catch((profileError) => {
+            console.warn('[PressureWindow] Resonance profile fallback:', profileError);
+            return emptyResonanceProfile;
+          }),
+          getAtmospherePatternProfile(userId).catch((profileError) => {
+            console.warn('[PressureWindow] Pattern profile fallback:', profileError);
+            return null;
+          }),
+        ])
+      : [emptyResonanceProfile, null];
 
     const weightedEvents = personaNeutral
       ? predictive.events
@@ -128,13 +122,9 @@ export async function POST(request: Request) {
         .slice(0, 5),
     };
 
-    const globalPressure = sortedEvents.length
-      ? Math.round(sortedEvents.reduce((sum, event) => sum + event.scores.intensity, 0) / sortedEvents.length)
-      : 0;
-
-    const confidence = sortedEvents.length
-      ? Math.round(sortedEvents.reduce((sum, event) => sum + event.scores.confidence, 0) / sortedEvents.length)
-      : 0;
+    const dayPressure = computeDaySkyPressure(sortedEvents, targetDate);
+    const globalPressure = dayPressure.pressure ?? 0;
+    const confidence = dayPressure.confidence ?? 0;
 
     const packet = buildExplainabilityPacket({
       windowStartIso: new Date().toISOString(),
@@ -158,6 +148,7 @@ export async function POST(request: Request) {
         timezoneOffsetHours: appliedOffsetHours,
         explainability: packet,
         calibrationProvenance,
+        patternProfile,
         predictive: {
           generatedAt: predictive.generatedAt,
           windowDays: predictive.windowDays,

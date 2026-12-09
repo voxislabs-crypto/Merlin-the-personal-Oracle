@@ -1,5 +1,7 @@
 import { useState, useCallback } from 'react';
+import { useLatestRequest } from '@/hooks/useLatestRequest';
 import { BirthData } from '@/components/astrology/BirthChartCalculator';
+import { getLocalCalendarDate } from '@/lib/datetime/local-calendar';
 
 export interface DailyForecast {
   date: string;
@@ -12,7 +14,15 @@ export interface DailyForecast {
   advice: string;
   summary_raw?: string;
   summary_mbti_adjusted?: string;
-  day_rating?: 'Very Positive' | 'Positive' | 'Neutral' | 'Challenging' | 'Very Challenging';
+  day_rating?:
+    | 'Very Positive'
+    | 'Positive'
+    | 'Neutral'
+    | 'Challenging'
+    | 'Very Challenging'
+    | 'green'
+    | 'yellow'
+    | 'red';
   focusAreas?: {
     love: string;
     career: string;
@@ -40,25 +50,39 @@ export interface DailyForecast {
     intensity: 'low' | 'medium' | 'high';
   }>;
   conversationalPrompts?: string[];
+  primaryTheme?: string;
+  secondaryThemes?: string[];
+  transitLookup?: Array<{
+    do?: string[];
+    dont?: string[];
+    transit_aspect?: string;
+    orb?: string;
+    score?: number;
+    adjustedScore?: number;
+  }>;
 }
+
+export type ForecastRequestOptions = {
+  mbtiType?: string;
+  userId?: string;
+};
 
 export function useForecast() {
   const [forecast, setForecast] = useState<DailyForecast | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<Error | null>(null);
+  const { begin, invalidate } = useLatestRequest();
 
-  function getClientLocalDateString(): string {
-    const now = new Date();
-    const year = now.getFullYear();
-    const month = String(now.getMonth() + 1).padStart(2, '0');
-    const day = String(now.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-  }
-
-  const calculateForecast = useCallback(async (birthData: BirthData): Promise<DailyForecast | null> => {
+  const calculateForecast = useCallback(async (
+    birthData: BirthData,
+    options?: ForecastRequestOptions
+  ): Promise<DailyForecast | null> => {
+    const isCurrent = begin();
     setLoading(true);
     setError(null);
     const timezoneOffsetHours = -new Date().getTimezoneOffset() / 60;
+    // Always stamp local calendar day so midnight roll-over fetches a new day
+    const clientDate = getLocalCalendarDate();
 
     try {
       const response = await fetch('/api/forecast', {
@@ -70,7 +94,9 @@ export function useForecast() {
           lat: birthData.latitude,
           lon: birthData.longitude,
           timezoneOffset: timezoneOffsetHours,
-          clientDate: getClientLocalDateString()
+          clientDate,
+          mbtiType: options?.mbtiType,
+          userId: options?.userId,
         })
       });
 
@@ -89,22 +115,25 @@ export function useForecast() {
         throw new Error(result?.error || 'Failed to generate forecast');
       }
 
+      if (!isCurrent()) return null;
       setForecast(result.data);
       return result.data;
     } catch (err) {
+      if (!isCurrent()) return null;
       const error = err instanceof Error ? err : new Error('Unknown error');
       setError(error);
       console.error('Forecast error:', error);
       return null;
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, []);
+  }, [begin]);
 
   const reset = useCallback(() => {
+    invalidate();
     setForecast(null);
     setError(null);
-  }, []);
+  }, [invalidate]);
 
   return { forecast, loading, error, calculateForecast, reset };
 }

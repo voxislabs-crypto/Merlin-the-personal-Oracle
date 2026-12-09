@@ -17,19 +17,7 @@ export interface PlanetPositions {
   trueNode: { longitude: number; latitude: number; distance: number; speedLongitude: number }
 }
 
-// Try to load sweph dynamically at runtime (not at module load time)
-function getSwisseph() {
-  try {
-    const swe = require("sweph");
-    return swe;
-  } catch (error) {
-    const missing = process.env.NODE_ENV === 'production'
-      ? ' Set SWISSEPH_PATH and ensure the native module is compiled for this platform.'
-      : ' Run: npm install sweph  (native module required)';
-    console.warn("[swiss-ephemeris-core] sweph not available at runtime \u2014 falling back to mock positions." + missing);
-    return null;
-  }
-}
+import { getSweph as getSwisseph } from './sweph-runtime';
 
 // Planet numbers for Swiss Ephemeris
 const PLANET_NUMBERS = {

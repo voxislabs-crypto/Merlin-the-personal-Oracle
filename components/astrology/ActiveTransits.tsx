@@ -6,7 +6,10 @@ import ThumbsFeedback from './ThumbsFeedback';
 import { FeedbackCollector } from './FeedbackCollector';
 import { UserContextCard } from './UserContextCard';
 import { PredictionTimeline } from './PredictionTimeline';
+import { TransitAspectLabel } from '@/components/astrology/PlanetLabel';
 import type { DomainScore, ExplainabilityPacket } from '@/types/astrology';
+import { DomainScoreList } from '@/components/dashboard/DomainScoreList';
+import { METER_DEFINITIONS, READING_CONFIDENCE_LABEL } from '@/lib/atmosphere/score-labels';
 
 // eslint-disable-next-line no-unused-vars
 type AskContextFn = (s1: string, s2: string) => void;
@@ -326,8 +329,12 @@ export function ActiveTransits({
 
   const isSelectedContext = (label: string) => selectedContextLabel === label;
   const rankedDomains = [...(domainScores?.length ? domainScores : explainability?.domainScores || [])]
-    .sort((a, b) => b.pressure - a.pressure)
-    .slice(0, 4);
+    .filter((domain) => (domain.topDrivers?.length || 0) > 0 || domain.pressure >= 18 || (domain.opportunity ?? 0) >= 18)
+    .sort(
+      (a, b) =>
+        Math.max(b.pressure, b.opportunity ?? 0) - Math.max(a.pressure, a.opportunity ?? 0),
+    )
+    .slice(0, 6);
   const topBreakdown = explainability
     ? Object.entries(explainability.weightingBreakdown || {})
         .sort((a, b) => b[1] - a[1])
@@ -375,7 +382,7 @@ export function ActiveTransits({
             <h3 className="text-lg font-bold text-cyan-100">Why This Score</h3>
             {explainability ? (
               <span className="text-xs text-cyan-200/80">
-                Pressure {explainability.globalPressure}/100 · Confidence {explainability.confidence}/100
+                Symbolic intensity {explainability.globalPressure}/100 · {READING_CONFIDENCE_LABEL} {explainability.confidence}
               </span>
             ) : null}
           </div>
@@ -387,7 +394,7 @@ export function ActiveTransits({
           {explainability ? (
             <div className="space-y-3">
               <p className="text-xs text-slate-300">
-                This is a probability signal based on current transit weightings and may shift as timing changes.
+                {METER_DEFINITIONS.symbolicIntensity}
               </p>
               {explainability.topDrivers?.length ? (
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
@@ -395,7 +402,7 @@ export function ActiveTransits({
                     <div key={driver.transitId} className="rounded border border-cyan-400/25 bg-slate-900/45 p-2.5">
                       <p className="text-xs text-cyan-100 font-semibold">{driver.label}</p>
                       <p className="text-xs text-slate-300 mt-1">
-                        Strength {driver.strength}/100 · Confidence {driver.confidence}/100
+                        Strength {driver.strength}/100 · {READING_CONFIDENCE_LABEL.toLowerCase()} {driver.confidence}
                       </p>
                       <p className="text-xs text-slate-400 mt-1">{driver.reason}</p>
                     </div>
@@ -416,15 +423,11 @@ export function ActiveTransits({
           ) : null}
 
           {rankedDomains.length > 0 ? (
-            <div className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-2">
-              {rankedDomains.map((domain) => (
-                <div key={domain.domain} className="rounded border border-slate-600/40 bg-slate-900/45 p-2.5">
-                  <p className="text-xs text-slate-200">{formatDomainLabel(domain.domain)}</p>
-                  <p className="text-xs text-slate-300 mt-1">
-                    Pressure {domain.pressure}/100 · Volatility {domain.volatility}/100 · Confidence {domain.confidence}/100
-                  </p>
-                </div>
-              ))}
+            <div className="mt-3">
+              <DomainScoreList
+                domains={rankedDomains}
+                fallbackDrivers={explainability?.topDrivers}
+              />
             </div>
           ) : null}
 
@@ -597,7 +600,11 @@ export function ActiveTransits({
                   );
                 })()}
                 <p className="text-sm font-semibold text-violet-100">
-                  {event.transit.transitingPlanet} {event.transit.aspect} {event.transit.natalPlanet}
+                  <TransitAspectLabel
+                    transiting={event.transit.transitingPlanet}
+                    aspect={event.transit.aspect}
+                    natal={event.transit.natalPlanet}
+                  />
                 </p>
                 <p className="text-xs text-violet-300/80 mt-1">
                   {event.timing.phase.toUpperCase()} · peaks {new Date(event.timing.peakAt).toLocaleDateString()} ({event.timing.hoursToPeak}h) · intensity {event.scores.intensity}/100
@@ -655,6 +662,7 @@ export function ActiveTransits({
                       mbtiType={mbtiType || undefined}
                       transitDescription={event.narrative.whisper}
                       promptText="Did this happen in your life?"
+                      kind="accuracy"
                       compact
                     />
                   </div>
@@ -679,11 +687,20 @@ export function ActiveTransits({
                 transition={{ delay: idx * 0.1 }}
                 onClick={onAskContext ? () => onAskContext(`${transit.transitingPlanet} ${transit.aspect} ${transit.natalPlanet}`, `How should I work with this exact transit right now: ${transit.transitingPlanet} ${transit.aspect} ${transit.natalPlanet}?`) : undefined}
               >
-                <div className="flex justify-between items-start mb-2">
-                  <span className="font-bold text-red-200">
-                    {transit.transitingPlanet} ({transit.transitingSign}) {transit.aspect} {transit.natalPlanet}
+                <div className="flex justify-between items-start mb-2 gap-2">
+                  <span className="font-bold text-red-200 min-w-0">
+                    <TransitAspectLabel
+                      transiting={transit.transitingPlanet}
+                      aspect={transit.aspect}
+                      natal={transit.natalPlanet}
+                    />
+                    {transit.transitingSign ? (
+                      <span className="ml-1.5 text-xs font-medium text-slate-400">
+                        in {transit.transitingSign}
+                      </span>
+                    ) : null}
                   </span>
-                  <span className={`px-3 py-1 rounded-full text-xs font-semibold ${
+                  <span className={`shrink-0 px-3 py-1 rounded-full text-xs font-semibold ${
                     transit.exact ? 'bg-red-600 text-red-100' : 'bg-orange-600 text-orange-100'
                   }`}>
                     {transit.exact ? 'EXACT' : `${transit.orb.toFixed(1)}° orb`}
@@ -730,11 +747,20 @@ export function ActiveTransits({
                 transition={{ delay: idx * 0.1 }}
                 onClick={onAskContext ? () => onAskContext(`${transit.transitingPlanet} ${transit.aspect} ${transit.natalPlanet}`, `What should I watch for as this transit approaches: ${transit.transitingPlanet} ${transit.aspect} ${transit.natalPlanet}?`) : undefined}
               >
-                <div className="flex justify-between items-start mb-2">
-                  <span className="font-bold text-amber-200">
-                    {transit.transitingPlanet} ({transit.transitingSign}) {transit.aspect} {transit.natalPlanet}
+                <div className="flex justify-between items-start mb-2 gap-2">
+                  <span className="font-bold text-amber-200 min-w-0">
+                    <TransitAspectLabel
+                      transiting={transit.transitingPlanet}
+                      aspect={transit.aspect}
+                      natal={transit.natalPlanet}
+                    />
+                    {transit.transitingSign ? (
+                      <span className="ml-1.5 text-xs font-medium text-slate-400">
+                        in {transit.transitingSign}
+                      </span>
+                    ) : null}
                   </span>
-                  <span className="px-3 py-1 rounded-full text-xs font-semibold bg-amber-600 text-amber-100">
+                  <span className="shrink-0 px-3 py-1 rounded-full text-xs font-semibold bg-amber-600 text-amber-100">
                     {transit.orb.toFixed(1)}° orb
                   </span>
                 </div>
@@ -791,13 +817,6 @@ function describeAspect(aspect: string): string {
     'Semisextile': 'small openings through steady integration'
   };
   return descriptions[aspect] || 'astrological influence';
-}
-
-function formatDomainLabel(domain: string): string {
-  return domain
-    .split('_')
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-    .join(' ');
 }
 
 function formatScoreLabel(key: string): string {

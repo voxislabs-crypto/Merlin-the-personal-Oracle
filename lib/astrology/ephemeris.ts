@@ -1,6 +1,7 @@
 import "server-only";
 import { calculateBirthChart } from '../engine';
 import { calculateBirthChart as calculateBirthChartFallback } from '../engine-fallback';
+import { chartSourceOf, type ChartCalculationSource } from '../chart-provenance';
 import { BirthChartData, PlanetPosition } from '../../types/astrology';
 
 export interface DailyForecast {
@@ -14,7 +15,15 @@ export interface DailyForecast {
   advice: string;
   summary_raw?: string;
   summary_mbti_adjusted?: string;
-  day_rating?: 'Very Positive' | 'Positive' | 'Neutral' | 'Challenging' | 'Very Challenging';
+  day_rating?:
+    | 'Very Positive'
+    | 'Positive'
+    | 'Neutral'
+    | 'Challenging'
+    | 'Very Challenging'
+    | 'green'
+    | 'yellow'
+    | 'red';
   focusAreas?: {
     love: string;
     career: string;
@@ -42,6 +51,7 @@ export interface DailyForecast {
     intensity: 'low' | 'medium' | 'high';
   }>;
   conversationalPrompts?: string[];
+  calculationSource?: ChartCalculationSource;
 }
 
 // ─── Aspect definitions ──────────────────────────────────────────────────────
@@ -228,6 +238,48 @@ function computeDayRating(transits: ActiveTransit[]): DailyForecast['day_rating'
 }
 
 // ─── Summary builder ─────────────────────────────────────────────────────────
+export function getSummaryOpening(
+  day_rating: DailyForecast['day_rating'],
+  natalSunSign: string
+): string {
+  // Life-weather openings — no "stars/universe/cosmic" fluff; sun sign is light context only.
+  switch (day_rating) {
+    case 'Very Positive':
+      return `Friction is low and momentum is on your side today (${natalSunSign}).`;
+    case 'Positive':
+      return `Today carries forward momentum (${natalSunSign}) — good window to push one real step.`;
+    case 'green':
+      return `Supportive signals outweigh friction today (${natalSunSign}).`;
+    case 'Neutral':
+      return `Life weather is steady and balanced today (${natalSunSign}).`;
+    case 'yellow':
+      return `Mixed pressure today (${natalSunSign}) — plan for a mid-course adjust.`;
+    case 'Challenging':
+      return `Friction is elevated today (${natalSunSign}) — simplify before you escalate.`;
+    case 'red':
+      return `Heavier pressure is louder today (${natalSunSign}) — shrink the plate and protect energy.`;
+    case 'Very Challenging':
+      return `High-pressure day (${natalSunSign}) — reversible moves only until it eases.`;
+    default:
+      return `Here's your life-weather read for today (${natalSunSign}).`;
+  }
+}
+
+/** Replace the summary opening sentence when an enriched day_rating disagrees with ephemeris tone. */
+export function realignSummaryToDayRating(
+  summary: string,
+  day_rating: DailyForecast['day_rating'],
+  natalSunSign: string
+): string {
+  const opening = getSummaryOpening(day_rating, natalSunSign);
+  const firstSentenceEnd = summary.search(/[.!?](?:\s|$)/);
+  if (firstSentenceEnd === -1) {
+    return opening;
+  }
+  const remainder = summary.slice(firstSentenceEnd + 1).trimStart();
+  return remainder ? `${opening} ${remainder}` : opening;
+}
+
 function buildSummary(
   natalSunSign: string,
   transitMoon: PlanetPosition | undefined,
@@ -292,15 +344,7 @@ function buildSummary(
     }
   };
 
-  let opening = '';
-  switch (day_rating) {
-    case 'Very Positive':  opening = `The stars are beautifully aligned for you today, ${natalSunSign}.`; break;
-    case 'Positive':       opening = `Today carries forward momentum for you, ${natalSunSign}.`; break;
-    case 'Neutral':        opening = `The cosmic weather is steady and balanced for you, ${natalSunSign}.`; break;
-    case 'Challenging':    opening = `The universe has a lesson waiting for you today, ${natalSunSign}.`; break;
-    case 'Very Challenging': opening = `Today's energies are intense, ${natalSunSign}—but remember, pressure creates diamonds.`; break;
-    default:               opening = `The cosmos speaks to you today, ${natalSunSign}.`;
-  }
+  const opening = getSummaryOpening(day_rating, natalSunSign);
 
   // Build natural-sounding transit description
   let middle = '';
@@ -342,14 +386,15 @@ function buildSummary(
 }
 
 export function getTodaysForecast(birthChart: BirthChartData, targetDate?: string): DailyForecast {
+  // Prefer explicit client calendar day. On serverless hosts, bare `new Date()` is often UTC
+  // and will paint the wrong "today" near local midnight without a clientDate.
   const today = new Date();
   const localDateString = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
   const dateString = targetDate && /^\d{4}-\d{2}-\d{2}$/.test(targetDate) ? targetDate : localDateString;
 
   // ── Transiting chart at noon (with fallback) ──────────────────────────────
   let todaysChart: BirthChartData;
-  let source: 'swiss-real' | 'mock-fallback' = 'swiss-real';
-  
+
   try {
     console.log('[ephemeris] Calculating today\'s transiting chart with real sweph');
     todaysChart = calculateBirthChart(
@@ -360,7 +405,6 @@ export function getTodaysForecast(birthChart: BirthChartData, targetDate?: strin
     ) as BirthChartData;
   } catch (error) {
     console.warn('[ephemeris] Swiss failed, using fallback:', error);
-    source = 'mock-fallback';
     todaysChart = calculateBirthChartFallback(
       dateString,
       '12:00:00',
@@ -368,6 +412,7 @@ export function getTodaysForecast(birthChart: BirthChartData, targetDate?: strin
       birthChart.birthData.coordinates?.lon || 0
     ) as BirthChartData;
   }
+  const source = chartSourceOf(todaysChart);
 
   const natalPlanets   = birthChart.positions  || birthChart.planets || [];
   const transitPlanets = todaysChart.positions || todaysChart.planets || [];
@@ -442,6 +487,7 @@ export function getTodaysForecast(birthChart: BirthChartData, targetDate?: strin
     timingWindows,
     futureSignals,
     conversationalPrompts,
+    calculationSource: source,
   };
 }
 
@@ -488,8 +534,11 @@ function buildTimingWindows(
   const shortTermByRating: Record<string, string> = {
     'Very Positive': 'Momentum is strongest in the next 24 hours. Front-load important conversations and launches now.',
     'Positive': 'A supportive tide builds through the next day. Take one strategic action while clarity is high.',
+    green: 'Momentum is strongest in the next 24 hours. Front-load important conversations and launches now.',
     'Neutral': 'The next 24 hours are steady. Use this as setup time before bigger movement later this week.',
+    yellow: 'The next 24 hours are mixed. Stay flexible, avoid forcing big moves, and move one deliberate step at a time.',
     'Challenging': 'The next 24 hours are sensitive. Move slowly, simplify commitments, and avoid rushed decisions.',
+    red: 'The next 24 hours call for recovery mode. Protect bandwidth and prioritize sleep, food, and boundaries.',
     'Very Challenging': 'The next 24 hours call for recovery mode. Protect bandwidth and prioritize sleep, food, and boundaries.',
   };
 
@@ -592,31 +641,34 @@ function buildConversationPrompts(
 }
 
 function generateDailyAdvice(
-  sunSign: string,
+  _sunSign: string,
   moonPhase: string,
   day_rating: DailyForecast['day_rating']
 ): string {
   const ratingAdvice: Record<string, string> = {
-    'Very Positive':    'Act boldly—cosmic winds are behind you. Initiate, reach out, and create.',
-    'Positive':         'Lean into the constructive energy. Make one meaningful move forward.',
-    'Neutral':          'Observe before acting. Quiet days often carry the seeds of big growth.',
-    'Challenging':      'Pace yourself. Rest, reassess, and respond rather than react.',
-    'Very Challenging': 'Simplify your agenda. Be extra gentle with yourself and others.',
+    'Very Positive':    'Start the conversation or ship the thing you have been sitting on.',
+    'Positive':         'Make one meaningful move forward before the afternoon fades.',
+    'Neutral':          'Scout first. Draft, ask, or schedule — do not lock a big call.',
+    'Challenging':      'Cut the list in half. Reply after a pause, not in the spike.',
+    'Very Challenging': 'Protect bandwidth. Food, sleep, and one decision only.',
+    green:              'Start the conversation or ship the thing you have been sitting on.',
+    yellow:             'Scout first. Draft, ask, or schedule — do not lock a big call.',
+    red:                'Protect bandwidth. Food, sleep, and one decision only.',
   };
 
   const phaseAdvice: Record<string, string> = {
-    'New Moon':         'Set a clear intention for the month ahead.',
-    'Waxing Crescent':  'Take the first step on something that matters.',
-    'First Quarter':    'Commit to a decision and take decisive action.',
-    'Waxing Gibbous':   'Refine your approach—you\'re close to a breakthrough.',
-    'Full Moon':        'Release what no longer serves you; celebrate what you\'ve built.',
-    'Waning Gibbous':   'Share your wisdom; teach or give back today.',
-    'Last Quarter':     'Clear old obligations and create space for what\'s next.',
-    'Waning Crescent':  'Rest, restore, and surrender to the quiet before the new cycle.',
+    'New Moon':         'Write one intention and take a ten-minute first step.',
+    'Waxing Crescent':  'Take the first real step on something that already matters.',
+    'First Quarter':    'Commit to one decision and act on a slice of it today.',
+    'Waxing Gibbous':   'Refine the approach — finish the almost-done piece.',
+    'Full Moon':        'Close or release one loop. Do not open a new saga.',
+    'Waning Gibbous':   'Share one useful thing you already know. Keep it specific.',
+    'Last Quarter':     'Clear one old obligation so something new has room.',
+    'Waning Crescent':  'Rest on purpose. Protect the quiet before the next cycle.',
   };
 
-  const rLine = ratingAdvice[day_rating || 'Neutral'] || 'Trust the moment.';
-  const pLine = phaseAdvice[moonPhase] || 'Stay present.';
+  const rLine = ratingAdvice[day_rating || 'Neutral'] || 'Pick one useful next step and stop there.';
+  const pLine = phaseAdvice[moonPhase] || 'Keep today specific.';
 
-  return `As a ${sunSign}, the cosmic prescription for today: ${rLine} ${pLine}`;
+  return `${rLine} ${pLine}`;
 }

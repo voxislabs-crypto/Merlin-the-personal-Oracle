@@ -1,10 +1,16 @@
 'use client';
 
-import React from 'react';
+import React, { useState } from 'react';
 import { motion } from 'framer-motion';
-import { Zap, Lightbulb, Sparkles, Heart, Briefcase, MessageSquare, Waves } from 'lucide-react';
+import { ChevronDown, Zap, Lightbulb, Sparkles, Heart, Briefcase, MessageSquare, Waves } from 'lucide-react';
 import ThumbsFeedback from './ThumbsFeedback';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { TransitAspectLabel } from '@/components/astrology/PlanetLabel';
+import { parseTransitPhrase } from '@/lib/astrology/planet-style';
 import type { DomainScore, ExplainabilityPacket } from '@/types/astrology';
+import { DomainScoreList } from '@/components/dashboard/DomainScoreList';
+import { METER_DEFINITIONS, READING_CONFIDENCE_LABEL, THEME_EMPHASIS_LABEL } from '@/lib/atmosphere/score-labels';
+import type { DayRating } from '@/lib/dashboard/cosmic-rating';
 
 // eslint-disable-next-line no-unused-vars
 type AskContextFn = (s1: string, s2: string) => void;
@@ -18,7 +24,7 @@ interface DailyForecastProps {
   sunSign?: string;
   transits?: string[];
   advice: string;
-  day_rating?: 'Very Positive' | 'Positive' | 'Neutral' | 'Challenging' | 'Very Challenging';
+  day_rating?: DayRating;
   focusAreas?: {
     love: string;
     career: string;
@@ -47,6 +53,21 @@ interface DailyForecastProps {
   domainScores?: DomainScore[];
   insightLoading?: boolean;
   insightError?: string;
+  hideHeader?: boolean;
+  hideStory?: boolean;
+  variant?: 'full' | 'grouped';
+  predictiveSnapshot?: {
+    lunarPhase?: string;
+    lunarActionBias?: string;
+    progressedMoonSign?: string;
+    progressedMoonDegree?: number;
+    topSignal?: string;
+    actionHint?: {
+      label: string;
+      reason: string;
+      className: string;
+    };
+  };
 }
 
 export function DailyForecast({
@@ -71,7 +92,13 @@ export function DailyForecast({
   domainScores,
   insightLoading = false,
   insightError,
+  hideHeader = false,
+  hideStory = false,
+  variant = 'full',
+  predictiveSnapshot,
 }: DailyForecastProps) {
+  const [showAllTransits, setShowAllTransits] = useState(false);
+
   if (loading) {
     return (
       <div className="p-8 bg-slate-900/50 rounded-lg border border-amber-500/20 z-10 relative">
@@ -114,8 +141,12 @@ export function DailyForecast({
   };
 
   const rankedDomains = [...(domainScores?.length ? domainScores : explainability?.domainScores || [])]
-    .sort((a, b) => b.pressure - a.pressure)
-    .slice(0, 3);
+    .filter((domain) => (domain.topDrivers?.length || 0) > 0 || domain.pressure >= 18 || (domain.opportunity ?? 0) >= 18)
+    .sort(
+      (a, b) =>
+        Math.max(b.pressure, b.opportunity ?? 0) - Math.max(a.pressure, a.opportunity ?? 0),
+    )
+    .slice(0, 6);
   const showSafety =
     (explainability?.globalPressure || 0) >= 75 ||
     Boolean(explainability?.safety?.grounding?.length) ||
@@ -126,6 +157,275 @@ export function DailyForecast({
       ? `${selectedContextLabel === label ? 'ring-1 ring-cyan-300/40 bg-cyan-500/10' : ''} cursor-pointer transition hover:border-cyan-300/40 hover:bg-cyan-500/5`
       : '';
 
+  const hasOverviewContent =
+    Boolean(predictiveSnapshot) ||
+    insightLoading ||
+    Boolean(explainability) ||
+    rankedDomains.length > 0 ||
+    showSafety ||
+    Boolean(insightError);
+  const hasLifeContent = Boolean(focusAreas);
+  const hasAheadContent = Boolean(timingWindows) || futureSignals.length > 0;
+  const hasSkyContent = planetaryHighlights.length > 0 || transits.length > 0;
+
+  if (variant === 'grouped') {
+    const visibleTransits = showAllTransits ? transits : transits.slice(0, 3);
+
+    return (
+      <Tabs defaultValue="overview" className="space-y-4">
+        <TabsList className="grid h-auto w-full grid-cols-4 gap-1 rounded-xl border border-purple-400/20 bg-slate-950/70 p-1">
+          <TabsTrigger
+            value="overview"
+            className="rounded-lg px-2 py-2 text-xs font-semibold uppercase tracking-wide data-[state=active]:bg-purple-500/20 data-[state=active]:text-purple-100"
+          >
+            Overview
+          </TabsTrigger>
+          <TabsTrigger
+            value="life"
+            disabled={!hasLifeContent}
+            className="rounded-lg px-2 py-2 text-xs font-semibold uppercase tracking-wide data-[state=active]:bg-pink-500/20 data-[state=active]:text-pink-100 disabled:opacity-40"
+          >
+            Life
+          </TabsTrigger>
+          <TabsTrigger
+            value="ahead"
+            disabled={!hasAheadContent}
+            className="rounded-lg px-2 py-2 text-xs font-semibold uppercase tracking-wide data-[state=active]:bg-cyan-500/20 data-[state=active]:text-cyan-100 disabled:opacity-40"
+          >
+            Ahead
+          </TabsTrigger>
+          <TabsTrigger
+            value="sky"
+            disabled={!hasSkyContent}
+            className="rounded-lg px-2 py-2 text-xs font-semibold uppercase tracking-wide data-[state=active]:bg-amber-500/20 data-[state=active]:text-amber-100 disabled:opacity-40"
+          >
+            Sky
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="overview" className="mt-0 space-y-3">
+          {predictiveSnapshot ? (
+            <div className="rounded-xl border border-violet-400/20 bg-violet-950/20 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-semibold uppercase tracking-[0.2em] text-violet-200/80">
+                  Predictive snapshot
+                </p>
+                {predictiveSnapshot.actionHint ? (
+                  <span className={`rounded border px-2 py-0.5 text-[11px] ${predictiveSnapshot.actionHint.className}`}>
+                    {predictiveSnapshot.actionHint.label.toUpperCase()} · {predictiveSnapshot.actionHint.reason}
+                  </span>
+                ) : null}
+              </div>
+              <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                {predictiveSnapshot.lunarPhase ? (
+                  <SnapshotChip label="Lunar timing" value={`${predictiveSnapshot.lunarPhase}${predictiveSnapshot.lunarActionBias ? ` · ${predictiveSnapshot.lunarActionBias.toUpperCase()}` : ''}`} />
+                ) : null}
+                {predictiveSnapshot.progressedMoonSign ? (
+                  <SnapshotChip
+                    label="Progressed Moon"
+                    value={`${predictiveSnapshot.progressedMoonSign} ${predictiveSnapshot.progressedMoonDegree?.toFixed(1) ?? ''}°`}
+                  />
+                ) : null}
+                {predictiveSnapshot.topSignal ? (
+                  <SnapshotChip label="Top signal" value={predictiveSnapshot.topSignal} />
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+
+          {hasOverviewContent ? (
+            <div className="rounded-xl border border-cyan-400/20 bg-slate-950/50 p-4 space-y-3">
+              <h4 className="text-sm font-semibold text-cyan-200">Why this forecast</h4>
+              {insightLoading && !explainability ? (
+                <p className="text-xs text-slate-400">Calculating pressure drivers...</p>
+              ) : null}
+              {explainability ? (
+                <>
+                  <p className="text-sm text-slate-200">
+                    Symbolic intensity {explainability.globalPressure}/100 · {READING_CONFIDENCE_LABEL} {explainability.confidence}
+                  </p>
+                  {explainability.topDrivers?.length ? (
+                    <div className="divide-y divide-cyan-400/10 rounded-lg border border-cyan-400/15">
+                      {explainability.topDrivers.slice(0, 3).map((driver) => (
+                        <div key={driver.transitId} className="px-3 py-2.5">
+                          <p className="text-sm font-medium text-cyan-100">{driver.label}</p>
+                          <p className="mt-0.5 text-xs text-slate-400">{driver.reason}</p>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                </>
+              ) : null}
+              {rankedDomains.length > 0 ? (
+                <DomainScoreList domains={rankedDomains} fallbackDrivers={explainability?.topDrivers} />
+              ) : null}
+              {showSafety ? (
+                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2">
+                  <p className="text-xs font-semibold text-amber-200">Grounding</p>
+                  {explainability?.safety?.grounding?.length ? (
+                    <p className="mt-1 text-xs text-amber-100/90">{explainability.safety.grounding.slice(0, 2).join(' ')}</p>
+                  ) : null}
+                </div>
+              ) : null}
+              {insightError ? <p className="text-xs text-rose-300">{insightError}</p> : null}
+            </div>
+          ) : (
+            <p className="text-sm text-slate-400 px-1">No extra rationale yet — check back after transits finish loading.</p>
+          )}
+
+          {conversationalPrompts.length > 0 ? (
+            <div className="flex flex-wrap gap-2">
+              {conversationalPrompts.slice(0, 3).map((prompt) => (
+                <button
+                  key={prompt}
+                  type="button"
+                  onClick={onAskContext ? () => onAskContext(prompt, prompt) : undefined}
+                  className="rounded-full border border-fuchsia-400/25 bg-fuchsia-500/10 px-3 py-1 text-xs text-fuchsia-100 hover:bg-fuchsia-500/20"
+                >
+                  {prompt}
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </TabsContent>
+
+        <TabsContent value="life" className="mt-0">
+          {focusAreas ? (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <FocusCard
+                icon={<Heart className="w-4 h-4 text-pink-400" />}
+                label="Love & Relationships"
+                color="pink"
+                text={focusAreas.love}
+                onAskContext={onAskContext}
+                selected={selectedContextLabel === 'Love & Relationships'}
+                compact
+              />
+              <FocusCard
+                icon={<Briefcase className="w-4 h-4 text-blue-400" />}
+                label="Career & Ambition"
+                color="blue"
+                text={focusAreas.career}
+                onAskContext={onAskContext}
+                selected={selectedContextLabel === 'Career & Ambition'}
+                compact
+              />
+              <FocusCard
+                icon={<MessageSquare className="w-4 h-4 text-purple-400" />}
+                label="Mind & Communication"
+                color="purple"
+                text={focusAreas.mind}
+                onAskContext={onAskContext}
+                selected={selectedContextLabel === 'Mind & Communication'}
+                compact
+              />
+              <FocusCard
+                icon={<Waves className="w-4 h-4 text-teal-400" />}
+                label="Emotional Weather"
+                color="teal"
+                text={focusAreas.mood}
+                onAskContext={onAskContext}
+                selected={selectedContextLabel === 'Emotional Weather'}
+                compact
+              />
+            </div>
+          ) : null}
+        </TabsContent>
+
+        <TabsContent value="ahead" className="mt-0 space-y-3">
+          {timingWindows ? (
+            <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
+              <SnapshotChip label="Next 24h" value={timingWindows.next24Hours} tall />
+              <SnapshotChip label="Next 72h" value={timingWindows.next72Hours} tall />
+              <SnapshotChip label="Week ahead" value={timingWindows.weekAhead} tall />
+            </div>
+          ) : null}
+          {futureSignals.length > 0 ? (
+            <div className="divide-y divide-indigo-400/15 rounded-xl border border-indigo-400/20">
+              {futureSignals.slice(0, 3).map((signal, idx) => (
+                <div
+                  key={`${signal.domain}-${idx}`}
+                  className={`px-3 py-3 ${makeInteractiveClasses(`${signal.domain} signal`)}`}
+                  onClick={onAskContext ? () => onAskContext(`${signal.domain} signal`, `What does this ${signal.domain.toLowerCase()} signal suggest I should prepare for over the next ${signal.timeframe}?`) : undefined}
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs text-indigo-200/80">
+                    <span className="font-semibold text-indigo-100">{signal.domain}</span>
+                    <span title={METER_DEFINITIONS.themeEmphasis}>
+                      {THEME_EMPHASIS_LABEL} {signal.probability} · {signal.timeframe}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-sm text-white/90">{signal.signal}</p>
+                  <p className="mt-1 text-xs text-indigo-100/80">Move: {signal.action}</p>
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </TabsContent>
+
+        <TabsContent value="sky" className="mt-0 space-y-3">
+          {planetaryHighlights.length > 0 ? (
+            <div className="rounded-xl border border-amber-400/20 bg-slate-950/40">
+              <div className="border-b border-amber-400/15 px-3 py-2">
+                <p className="text-xs font-semibold uppercase tracking-[0.18em] text-amber-200/80">Key energies</p>
+              </div>
+              <div className="divide-y divide-amber-400/10">
+                {planetaryHighlights.slice(0, 4).map((highlight, idx) => (
+                  <div
+                    key={idx}
+                    className={`flex items-start gap-2 px-3 py-2.5 text-sm text-slate-100 ${makeInteractiveClasses(highlight)}`}
+                    onClick={onAskContext ? () => onAskContext(highlight, `How should I work with this energy today: ${highlight}?`) : undefined}
+                  >
+                    <span className="text-amber-400 shrink-0">✦</span>
+                    <span>
+                      {parseTransitPhrase(highlight) ? (
+                        <TransitAspectLabel label={highlight} />
+                      ) : (
+                        highlight
+                      )}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          {transits.length > 0 ? (
+            <div className="rounded-xl border border-purple-400/20 bg-slate-950/40">
+              <div className="flex items-center justify-between border-b border-purple-400/15 px-3 py-2">
+                <p className="text-xs font-semibold uppercase tracking-[0.18em] text-purple-200/80">
+                  Active transits
+                </p>
+                {transits.length > 3 ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllTransits((prev) => !prev)}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-purple-200/80 hover:text-purple-100"
+                  >
+                    {showAllTransits ? 'Show fewer' : `+${transits.length - 3} more`}
+                    <ChevronDown className={`h-3 w-3 transition-transform ${showAllTransits ? 'rotate-180' : ''}`} />
+                  </button>
+                ) : null}
+              </div>
+              <div className="divide-y divide-purple-400/10">
+                {visibleTransits.map((transit, idx) => (
+                  <div
+                    key={idx}
+                    className={`px-3 py-2.5 text-sm text-purple-100/90 ${makeInteractiveClasses(transit)}`}
+                    onClick={onAskContext ? () => onAskContext(transit, `What does this transit mean for me in practical terms today: ${transit}?`) : undefined}
+                  >
+                    {transit}
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          <ThumbsFeedback itemId={`forecast-highlights-${date}`} label="sky reading" userId={userId} theme="forecast" />
+        </TabsContent>
+      </Tabs>
+    );
+  }
+
   return (
     <motion.div
       className="space-y-5 z-10 relative"
@@ -134,6 +434,7 @@ export function DailyForecast({
       animate="visible"
     >
       {/* ── Header: Date + Moon + Sun ─────────────────────────────────────── */}
+      {!hideHeader ? (
       <motion.div
         className="p-6 bg-gradient-to-r from-slate-900 to-slate-800 rounded-lg border border-amber-500/30 backdrop-blur-sm relative overflow-hidden"
         variants={itemVariants}
@@ -235,8 +536,10 @@ export function DailyForecast({
           </div>
         </div>
       </motion.div>
+      ) : null}
 
       {/* ── Main Horoscope Summary ────────────────────────────────────────── */}
+      {!hideStory ? (
       <motion.div
         className={`p-6 bg-slate-900/60 rounded-lg border border-amber-500/20 backdrop-blur-sm ${makeInteractiveClasses('Daily cosmic story')}`}
         variants={itemVariants}
@@ -253,6 +556,7 @@ export function DailyForecast({
           <ThumbsFeedback itemId={`forecast-summary-${date}`} label="daily reading" userId={userId} theme="forecast" />
         </div>
       </motion.div>
+      ) : null}
 
       {(insightLoading || explainability || rankedDomains.length > 0 || insightError) && (
         <motion.div
@@ -267,10 +571,10 @@ export function DailyForecast({
           {explainability ? (
             <div className="space-y-3">
               <p className="text-sm text-slate-200">
-                Forecast pressure is {explainability.globalPressure}/100 with confidence {explainability.confidence}/100.
+                Symbolic intensity {explainability.globalPressure}/100 · {READING_CONFIDENCE_LABEL.toLowerCase()} {explainability.confidence}.
               </p>
-              <p className="text-xs text-slate-300">
-                Confidence is probabilistic, not deterministic. Treat this as guidance that can evolve with context.
+              <p className="text-xs text-slate-300" title={METER_DEFINITIONS.readingConfidence}>
+                {METER_DEFINITIONS.readingConfidence}
               </p>
               {explainability.topDrivers?.length ? (
                 <div className="space-y-2">
@@ -278,7 +582,7 @@ export function DailyForecast({
                     <div key={driver.transitId} className="rounded border border-cyan-400/20 bg-slate-950/50 px-3 py-2">
                       <p className="text-sm text-cyan-100 font-medium">{driver.label}</p>
                       <p className="text-xs text-slate-300 mt-1">
-                        Strength {driver.strength}/100 · Confidence {driver.confidence}/100
+                        Strength {driver.strength}/100 · {READING_CONFIDENCE_LABEL.toLowerCase()} {driver.confidence}
                       </p>
                       <p className="text-xs text-slate-400 mt-1">{driver.reason}</p>
                     </div>
@@ -289,15 +593,11 @@ export function DailyForecast({
           ) : null}
 
           {rankedDomains.length > 0 ? (
-            <div className="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-2">
-              {rankedDomains.map((domain) => (
-                <div key={domain.domain} className="rounded border border-slate-600/40 bg-slate-950/45 px-3 py-2">
-                  <p className="text-xs text-slate-200">{formatDomainLabel(domain.domain)}</p>
-                  <p className="text-xs text-slate-300 mt-1">
-                    Pressure {domain.pressure}/100 · Confidence {domain.confidence}/100
-                  </p>
-                </div>
-              ))}
+            <div className="mt-3">
+              <DomainScoreList
+                domains={rankedDomains}
+                fallbackDrivers={explainability?.topDrivers}
+              />
             </div>
           ) : null}
 
@@ -398,7 +698,9 @@ export function DailyForecast({
               >
                 <div className="flex items-center justify-between gap-3 mb-1">
                   <p className="text-sm font-semibold text-indigo-200">{signal.domain}</p>
-                  <p className="text-xs text-indigo-200/80">{signal.probability}% • {signal.timeframe}</p>
+                  <p className="text-xs text-indigo-200/80" title={METER_DEFINITIONS.themeEmphasis}>
+                    {THEME_EMPHASIS_LABEL} {signal.probability} · {signal.timeframe}
+                  </p>
                 </div>
                 <div className="h-1.5 rounded-full bg-indigo-950/70 overflow-hidden mb-2">
                   <div
@@ -463,7 +765,13 @@ export function DailyForecast({
                 onClick={onAskContext ? () => onAskContext(highlight, `How should I work with this energy today: ${highlight}?`) : undefined}
               >
                 <span className="text-amber-400 mt-1 shrink-0">✦</span>
-                <span className="text-white text-sm">{highlight}</span>
+                <span className="text-white text-sm">
+                  {parseTransitPhrase(highlight) ? (
+                    <TransitAspectLabel label={highlight} />
+                  ) : (
+                    highlight
+                  )}
+                </span>
               </motion.div>
             ))}
           </div>
@@ -520,9 +828,18 @@ export function DailyForecast({
 }
 
 // ─── Focus area card ──────────────────────────────────────────────────────────
+function SnapshotChip({ label, value, tall = false }: { label: string; value: string; tall?: boolean }) {
+  return (
+    <div className={`rounded-lg border border-slate-700/50 bg-slate-900/50 px-3 py-2.5 ${tall ? 'min-h-[88px]' : ''}`}>
+      <p className="text-[10px] uppercase tracking-[0.18em] text-slate-400">{label}</p>
+      <p className="mt-1 text-sm text-slate-100 leading-snug">{value}</p>
+    </div>
+  );
+}
+
 function FocusCard({
-  icon, label, color, text, onAskContext, selected
-}: { icon: React.ReactNode; label: string; color: string; text: string; onAskContext?: AskContextFn; selected?: boolean }) {
+  icon, label, color, text, onAskContext, selected, compact = false
+}: { icon: React.ReactNode; label: string; color: string; text: string; onAskContext?: AskContextFn; selected?: boolean; compact?: boolean }) {
   const borderMap: Record<string, string> = {
     pink:   'border-pink-500/30 bg-pink-900/15',
     blue:   'border-blue-500/30 bg-blue-900/15',
@@ -534,16 +851,16 @@ function FocusCard({
   };
   return (
     <div
-      className={`p-4 rounded-lg border ${borderMap[color] || 'border-slate-500/30 bg-slate-900/30'} ${onAskContext ? 'cursor-pointer transition hover:border-cyan-300/40 hover:bg-cyan-500/5' : ''} ${selected ? 'ring-1 ring-cyan-300/40 bg-cyan-500/10' : ''}`}
+      className={`${compact ? 'p-3' : 'p-4'} rounded-lg border ${borderMap[color] || 'border-slate-500/30 bg-slate-900/30'} ${onAskContext ? 'cursor-pointer transition hover:border-cyan-300/40 hover:bg-cyan-500/5' : ''} ${selected ? 'ring-1 ring-cyan-300/40 bg-cyan-500/10' : ''}`}
       onClick={onAskContext ? () => onAskContext(label, `What does today's ${label.toLowerCase()} forecast mean for me, and what should I do with it?`) : undefined}
     >
-      <div className="flex items-center gap-2 mb-2">
+      <div className={`flex items-center gap-2 ${compact ? 'mb-1.5' : 'mb-2'}`}>
         {icon}
         <span className={`text-xs font-bold uppercase tracking-wider ${labelMap[color] || 'text-slate-300'}`}>
           {label}
         </span>
       </div>
-      <p className="text-white text-sm leading-relaxed">{text}</p>
+      <p className={`text-white ${compact ? 'text-sm leading-snug' : 'text-sm leading-relaxed'}`}>{text}</p>
     </div>
   );
 }
@@ -599,13 +916,6 @@ function generateActionableTip(dayRating: string): string {
     'Very Challenging': '🔥 Simplify everything. What\'s essential? Focus there. This too shall pass; do less today.',
   };
   return tips[dayRating] || 'Trust your instincts. Let them guide you.';
-}
-
-function formatDomainLabel(domain: string): string {
-  return domain
-    .split('_')
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-    .join(' ');
 }
 
 function getConfidenceMeterColor(probability: number): string {

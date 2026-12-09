@@ -424,7 +424,10 @@ export function LifeTimelineView({ timeline, loading = false, userName, defaultT
                       </span>
                       <div>
                         <p className="text-amber-100 font-medium text-sm">{e.oneLiner}</p>
-                        <p className="text-xs text-amber-600">{e.raw} · orb {e.orb.toFixed(1)}°</p>
+                        <p className="text-xs text-amber-600">
+                          {e.source === 'solar-arc' ? 'Solar arc peak · ' : ''}
+                          {e.raw} · orb {e.orb.toFixed(1)}°
+                        </p>
                       </div>
                     </div>
                   );})}

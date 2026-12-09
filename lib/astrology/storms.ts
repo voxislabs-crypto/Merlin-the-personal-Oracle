@@ -1,13 +1,32 @@
 // Storms Detection Engine
-// Scans 7 days of transits to identify challenging astrological weather ahead
+// Scans upcoming transits to identify challenging life-weather windows
 import "server-only";
 import { BirthChartData, PlanetPosition } from "@/types/astrology";
 import { MBTIType } from "@/shared/schema";
 import mbtiStormResponses from "@/data/mbti-storm-responses.json";
+import { getSweph } from '@/lib/sweph-runtime';
+import {
+  addCalendarDays,
+  calendarDateToLocalNoon,
+  isValidCalendarDate,
+  resolveForecastTargetDate,
+} from '@/lib/datetime/local-calendar';
+import {
+  enrichStorms,
+  groupStormsByCategory,
+  STORM_CATEGORY_META,
+  type StormLifeCategory,
+  type StormPlaybookFields,
+  type StormWhenInfo,
+} from '@/lib/astrology/storm-playbook';
+import type { LifeRiskDayScore } from '@/lib/atmosphere/types';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
-export interface AstroStorm {
+export type { StormLifeCategory, StormWhenInfo };
+
+/** Engine-detected storm before playbook packaging */
+export interface RawAstroStorm {
   id: string;
   date: string;        // YYYY-MM-DD
   dayName: string;     // "Monday" etc.
@@ -28,11 +47,28 @@ export interface AstroStorm {
   keywords: string[];
 }
 
+/** User-facing storm: transit hit + category / confidence / when / steps */
+export type AstroStorm = RawAstroStorm & StormPlaybookFields;
+
+export interface StormCategorySummary {
+  category: StormLifeCategory;
+  label: string;
+  count: number;
+  maxConfidence: number;
+  nextWhen?: string;
+}
+
 export interface StormsReport {
   storms: AstroStorm[];
+  /** Storms grouped by Social / Work / Financial / Health */
+  byCategory: Record<StormLifeCategory, AstroStorm[]>;
+  categorySummary: StormCategorySummary[];
   clearDays: string[];   // Day names with no storms
   weekSummary: string;
   mbtiType?: string;
+  horizonDays?: number;
+  /** Every sampled noon: friction + ease. Quiet days stay scored, not blank. */
+  dayHorizon?: LifeRiskDayScore[];
 }
 
 // ─── Planet weight tables ─────────────────────────────────────────────────────
@@ -196,8 +232,8 @@ function getTemplate(transiting: string, aspect: string, natal: string): StormTe
     return {
       keywords: ["tension", "friction", "challenge", "pressure"],
       descriptions: [
-        `${transiting} squares your natal ${natal}, creating significant friction in ${lifeAreaFor(natal).toLowerCase()}. This is a forcing function—pressure that produces change.`,
-        `A challenging angle between ${transiting} and your ${natal} demands adjustment. Resistance only intensifies the friction.`,
+        `Friction rises around ${lifeAreaFor(natal).toLowerCase()} — pressure that wants a cleaner response, not a bigger fight.`,
+        `Something in ${lifeAreaFor(natal).toLowerCase()} is forcing adjustment. Resistance usually intensifies the load.`,
       ],
     };
   }
@@ -205,8 +241,8 @@ function getTemplate(transiting: string, aspect: string, natal: string): StormTe
     return {
       keywords: ["confrontation", "balance", "tension", "external pressure"],
       descriptions: [
-        `${transiting} opposes your natal ${natal}. What you want and what the world requires diverge sharply. Find the middle line.`,
-        `The opposition between ${transiting} and your ${natal} brings external forces into direct conflict with your inner landscape.`,
+        `What you want and what the room requires may diverge. Find the middle line before you escalate.`,
+        `Outer pressure meets inner need — balance costs more energy than usual this window.`,
       ],
     };
   }
@@ -214,8 +250,8 @@ function getTemplate(transiting: string, aspect: string, natal: string): StormTe
     return {
       keywords: ["intensity", "activation", "power surge", "volatility"],
       descriptions: [
-        `${transiting} merges with your natal ${natal}. The themes of both planets fuse—powerfully and sometimes uncomfortably.`,
-        `A conjunction amplifies everything ${natal} represents in your chart. The energy needs a conscious outlet.`,
+        `Intensity stacks in ${lifeAreaFor(natal).toLowerCase()}. Give the energy a conscious outlet or it leaks sideways.`,
+        `Volume is up. Small moves work better than dramatic ones until this settles.`,
       ],
     };
   }
@@ -453,7 +489,8 @@ const MBTI_NAVIGATION: Record<MBTIType, Record<string, string>> = {
 
 function getNavigation(mbtiType: MBTIType | undefined, lifeArea: string): string {
   if (!mbtiType) {
-    return `When this storm approaches, slow down. Reflect on what this area of life has been asking of you, and choose one deliberate action rather than reacting.`;
+    // Never emit the generic "slow down" proverb — playbook steps are category-specific.
+    return '';
   }
 
   const fromJson = (mbtiStormResponses as Record<string, { advice?: string }>)[mbtiType];
@@ -506,15 +543,6 @@ function getIntensityScore(transitingPlanet: string, aspect: string, orbDiff: nu
 
 // ─── Sweph helpers (mirror of transits.ts pattern) ────────────────────────────
 
-function getSweph() {
-  try {
-    const s = require("sweph");
-    return s;
-  } catch {
-    return null;
-  }
-}
-
 const SIGN_NAMES = [
   "Aries", "Taurus", "Gemini", "Cancer", "Leo", "Virgo",
   "Libra", "Scorpio", "Sagittarius", "Capricorn", "Aquarius", "Pisces",
@@ -522,10 +550,6 @@ const SIGN_NAMES = [
 
 function normalizeAngle(deg: number): number {
   return ((deg % 360) + 360) % 360;
-}
-
-function toLocalDateString(date: Date): string {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
 function getJulianDay(sweph: any, momentUtc: Date): number {
@@ -663,6 +687,78 @@ const HARD_ASPECTS = [
 
 const MALEFIC_CONJUNCTION = { type: "Conjunction", angle: 0, orb: 7 };
 
+/** Supportive pass — lighter orbs than the storm window, personal points only. */
+const EASE_ASPECTS = [
+  { type: "Trine", angle: 120, orb: 4 },
+  { type: "Sextile", angle: 60, orb: 3 },
+];
+
+function horizonFrictionFromStorm(storm: RawAstroStorm): number {
+  const s =
+    typeof storm.intensityScore === "number" && Number.isFinite(storm.intensityScore)
+      ? Math.max(0.5, Math.min(10, storm.intensityScore))
+      : storm.intensity === "severe"
+        ? 8
+        : storm.intensity === "moderate"
+          ? 6
+          : 4;
+  return Math.max(0, Math.min(100, Math.round(22 + s * 5.1 + s * s * 0.12)));
+}
+
+/** Moon/Mercury trines fire almost daily and wallpaper the strip. */
+const EASE_TRANSITING = new Set([
+  "Jupiter",
+  "Venus",
+  "Sun",
+  "Mars",
+  "Saturn",
+  "Uranus",
+  "Neptune",
+  "Pluto",
+]);
+
+function easeScoreForHit(transiting: string, natal: string, aspect: string, orbDiff: number): number {
+  let score = aspect === "Trine" ? 34 : 24;
+  if (transiting === "Jupiter" || transiting === "Venus") score += 18;
+  else if (transiting === "Sun") score += 8;
+  if (["Sun", "Moon", "Ascendant"].includes(natal)) score += 10;
+  else if (PERSONAL_PLANETS.includes(natal)) score += 6;
+  score += Math.max(0, 6 - orbDiff * 2);
+  return Math.max(0, Math.min(78, Math.round(score)));
+}
+
+function findEaseForDay(
+  _dateString: string,
+  natalPositions: PlanetPosition[],
+  transitPositions: PlanetPosition[],
+): Array<{ label: string; score: number }> {
+  const hits: Array<{ label: string; score: number }> = [];
+  const seen = new Set<string>();
+  const sweph = getSweph();
+  const personalNatal = natalPositions.filter((n) => PERSONAL_PLANETS.includes(n.name));
+
+  for (const transit of transitPositions) {
+    if (!EASE_TRANSITING.has(transit.name)) continue;
+    for (const natal of personalNatal) {
+      let angularDiff = Math.abs(transit.longitude - natal.longitude);
+      if (angularDiff > 180) angularDiff = 360 - angularDiff;
+      for (const asp of EASE_ASPECTS) {
+        const orbDiff = diffDegrees(angularDiff, asp.angle, sweph);
+        if (orbDiff > asp.orb) continue;
+        const key = `${transit.name}-${asp.type}-${natal.name}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        hits.push({
+          label: `${transit.name} ${asp.type} ${natal.name}`,
+          score: easeScoreForHit(transit.name, natal.name, asp.type, orbDiff),
+        });
+      }
+    }
+  }
+
+  return hits.sort((a, b) => b.score - a.score);
+}
+
 function findStormsForDay(
   dateString: string,
   dayName: string,
@@ -670,8 +766,8 @@ function findStormsForDay(
   transitPositions: PlanetPosition[],
   mbtiType: MBTIType | undefined,
   options?: { maxOrb?: number; minOrb?: number }
-): AstroStorm[] {
-  const storms: AstroStorm[] = [];
+): RawAstroStorm[] {
+  const storms: RawAstroStorm[] = [];
   const seenPairs = new Set<string>();
   const maxOrb = options?.maxOrb ?? 2; // "storm brewing" window default
   const minOrb = options?.minOrb ?? 0;
@@ -762,7 +858,7 @@ const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Frid
 export function detectWeeklyStorms(
   birthChart: BirthChartData,
   mbtiType?: MBTIType,
-  daysAhead = 7
+  daysAhead = 30
 ): StormsReport {
   return predictStorms(birthChart, daysAhead, mbtiType);
 }
@@ -770,35 +866,47 @@ export function detectWeeklyStorms(
 export function predictStorms(
   birthChart: BirthChartData,
   daysAhead = 7,
-  mbtiType?: MBTIType
+  mbtiType?: MBTIType,
+  options?: { clientDate?: string | null },
 ): StormsReport {
   const natalPositions = birthChart.positions ?? birthChart.planets ?? [];
 
   if (!natalPositions || natalPositions.length === 0) {
     console.warn("[storms] No natal positions available");
-    return { storms: [], clearDays: [], weekSummary: "No storm data available.", mbtiType };
+    return {
+      storms: [],
+      byCategory: { social: [], work: [], financial: [], health: [] },
+      categorySummary: [],
+      clearDays: [],
+      weekSummary: "No storm data available.",
+      mbtiType,
+      horizonDays: daysAhead,
+      dayHorizon: [],
+    };
   }
 
-  const allStorms: AstroStorm[] = [];
+  const allStorms: RawAstroStorm[] = [];
   const dayNames: string[] = [];
   const stormyDayNames = new Set<string>();
+  const dayHorizon: LifeRiskDayScore[] = [];
 
   // Seed current transit positions for fallback approximation
   const now = new Date();
   const seedPositions = calculatePlanetsForMoment(now);
 
-  const today = new Date();
+  const startDate = resolveForecastTargetDate(
+    isValidCalendarDate(options?.clientDate) ? options?.clientDate : undefined,
+    now,
+  );
 
   for (let i = 0; i < daysAhead; i++) {
-    const targetDate = new Date(today);
-    targetDate.setDate(targetDate.getDate() + i);
-    const dateString = toLocalDateString(targetDate);
+    const dateString = addCalendarDays(startDate, i);
+    const targetDate = calendarDateToLocalNoon(dateString);
     const dayName = DAY_NAMES[targetDate.getDay()];
     dayNames.push(dayName);
 
-    // Keep current clock-time precision for each day ahead (not rounded to midnight)
-    const targetMoment = new Date(now);
-    targetMoment.setDate(now.getDate() + i);
+    // Sample this calendar day at local noon so date labels match the user's clock
+    const targetMoment = calendarDateToLocalNoon(dateString);
 
     let transitPositions = calculatePlanetsForMoment(targetMoment);
     if (transitPositions.length === 0 && seedPositions.length > 0) {
@@ -813,12 +921,26 @@ export function predictStorms(
     });
     if (dayStorms.length > 0) stormyDayNames.add(dayName);
     allStorms.push(...dayStorms);
+
+    const easeHits = findEaseForDay(dateString, natalPositions, transitPositions);
+    const topStorm = [...dayStorms].sort(
+      (a, b) => (b.intensityScore || 0) - (a.intensityScore || 0),
+    )[0];
+    const topEase = easeHits[0];
+    dayHorizon.push({
+      date: dateString,
+      scored: true,
+      friction: topStorm ? horizonFrictionFromStorm(topStorm) : 0,
+      ease: topEase ? topEase.score : 0,
+      frictionDriver: topStorm?.title,
+      easeDriver: topEase?.label,
+    });
   }
 
   const clearDays = dayNames.filter((d) => !stormyDayNames.has(d));
 
-  // Keep only the top storms (max 2 per day, max 8 total — avoid overwhelming the UI)
-  const deduped: AstroStorm[] = [];
+  // Keep strongest storms (max 2 per day) across the horizon
+  const deduped: RawAstroStorm[] = [];
   const countPerDay: Record<string, number> = {};
   for (const storm of allStorms) {
     countPerDay[storm.date] = (countPerDay[storm.date] ?? 0);
@@ -827,22 +949,56 @@ export function predictStorms(
       countPerDay[storm.date]++;
     }
   }
-  const maxStorms = Math.max(8, daysAhead + 1);
-  const finalStorms = deduped.slice(0, maxStorms);
+  const maxStorms = Math.max(12, Math.min(24, daysAhead + 4));
+  const trimmed = deduped.slice(0, maxStorms);
+
+  // Package for humans: category · confidence · when · steps
+  const finalStorms = enrichStorms(trimmed) as AstroStorm[];
+  const byCategory = groupStormsByCategory(finalStorms);
+
+  const categorySummary: StormCategorySummary[] = (
+    ['social', 'work', 'financial', 'health'] as StormLifeCategory[]
+  )
+    .map((category) => {
+      const list = byCategory[category];
+      const meta = STORM_CATEGORY_META[category];
+      return {
+        category,
+        label: meta.shortLabel,
+        count: list.length,
+        maxConfidence: list.reduce((max, s) => Math.max(max, s.confidence || 0), 0),
+        nextWhen: list[0]?.when?.summary,
+      };
+    })
+    .filter((row) => row.count > 0);
 
   const severeCount = finalStorms.filter((s) => s.intensity === "severe").length;
   const moderateCount = finalStorms.filter((s) => s.intensity === "moderate").length;
+  const hotCats = categorySummary
+    .slice()
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 2)
+    .map((c) => c.label.toLowerCase());
 
   let weekSummary = "";
   if (finalStorms.length === 0) {
-    weekSummary = "This week's skies are relatively clear. No major storm patterns detected in your personal chart.";
+    weekSummary = `Clear horizon for the next ${daysAhead} days — no major storm patterns scored in your personal chart.`;
   } else if (severeCount >= 2) {
-    weekSummary = `A turbulent week ahead. ${severeCount} severe and ${moderateCount} moderate storm patterns cross your chart. Navigate with patience—the intensity carries purpose.`;
+    weekSummary = `Elevated life friction ahead (${severeCount} severe, ${moderateCount} moderate). Loudest categories: ${hotCats.join(' + ') || 'mixed'}. Use the playbook steps — don't power through blind.`;
   } else if (severeCount === 1) {
-    weekSummary = `One significant storm this week demands your full attention. The remaining friction is manageable. Focus your resources on the critical transit.`;
+    weekSummary = `One high-priority storm needs your attention; the rest is manageable. Focus on ${hotCats[0] || 'the top category'} first.`;
   } else {
-    weekSummary = `Moderate cosmic friction this week. ${finalStorms.length} challenging transit${finalStorms.length > 1 ? "s" : ""} cross your chart. Awareness converts pressure into growth.`;
+    weekSummary = `${finalStorms.length} storm window${finalStorms.length > 1 ? 's' : ''} on the horizon. Main pressure: ${hotCats.join(' + ') || 'mixed domains'}. Confidence scores tell you how solid each read is.`;
   }
 
-  return { storms: finalStorms, clearDays, weekSummary, mbtiType: mbtiType || undefined };
+  return {
+    storms: finalStorms,
+    byCategory,
+    categorySummary,
+    clearDays,
+    weekSummary,
+    mbtiType: mbtiType || undefined,
+    horizonDays: daysAhead,
+    dayHorizon,
+  };
 }

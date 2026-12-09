@@ -9,8 +9,19 @@ import {
   OracleContext,
   OracleMessage,
   TransitData,
+  resolveOracleDualTypes,
 } from '@/lib/oracle-service';
-import { getCurrentTransits } from '@/lib/astrology/transits';
+import { getCurrentTransits, getTransitsForDate, getTransitingPositions } from '@/lib/astrology/transits';
+import { detectHouseIngressHits } from '@/lib/astrology/natal-angles';
+import {
+  collectHorizonHits,
+  selectMentionWorthy,
+  toOracleTransit,
+} from '@/lib/astrology/mention-worthy';
+import { extractLivedThemesFromMention } from '@/lib/astrology/lived-themes';
+import { withReflection } from '@/lib/astrology/meaning-synthesis';
+import { natalPointsForTransits } from '@/lib/astrology/natal-angles';
+import { calendarDateToLocalNoon, getLocalCalendarDate } from '@/lib/datetime/local-calendar';
 import { getTodaysForecast } from '@/lib/astrology/ephemeris';
 import { detectWeeklyStorms } from '@/lib/astrology/storms';
 import { getMBTIDual } from '@/lib/personality/fusion';
@@ -19,8 +30,32 @@ import { BirthChartData } from '@/types/astrology';
 import { generateIdentityPack } from '@/lib/identity-pack';
 import { advanceArcProgression } from '@/lib/progression';
 import { detectPatternFromText, getPatternMirror, logInteractionEvent } from '@/lib/pattern-mirror';
-import { detectQueryMode, generateCasualResponse, shouldSkipStructure } from '@/lib/chat-adapter';
+import {
+  detectQueryMode,
+  generateCasualResponse,
+  isIdentityDualQuestion,
+  oracleMaxTokensForQuestion,
+  shouldSkipStructure,
+} from '@/lib/chat-adapter';
+import {
+  classifyDiscussionTurn,
+  formatRejectedReplyRewrite,
+  questionAskedToCapture,
+  replyBreaksConversation,
+  replyDefaultsToCapture,
+  scrubPriorAssistantReply,
+  stripWeatherCardShape,
+} from '@/lib/discussion-controller';
 import { wantsAncientLayer } from '@/lib/astrology/ancient-astrology';
+import type { AtmospherePacket } from '@/lib/atmosphere/types';
+import {
+  buildChatCompletionBody,
+  chatCompletion,
+  extractChatDeltaText,
+  getLlmConfig,
+} from '@/lib/llm-config';
+import { consumeOracleQuota, oracleQuotaDeniedResponse } from '@/lib/oracle-quota';
+import { normalizeClientConversationHistory } from '@/lib/oracle-chat-memory';
 
 interface OracleChatRequest {
   question: string;
@@ -33,31 +68,41 @@ interface OracleChatRequest {
   oracleMode?: 'auto' | 'casual' | 'detailed'; // Adaptive mode: auto-detect or user override
   includeLikelihood?: boolean; // Include percentages in structured responses
   ancientLayer?: boolean; // Toggle ancient source weaving
+  atmospherePacket?: AtmospherePacket | null;
+  dualPersonality?: {
+    core?: string;
+    mask?: string;
+    final?: string;
+  } | null;
+  conversationHistory?: Array<{
+    role: 'user' | 'assistant';
+    content: string;
+    timestamp?: string;
+  }>;
 }
 
-type LlmProvider = 'xai' | 'groq';
+function seedOracleMemoryFromClient(
+  userId: string,
+  clientHistory: OracleChatRequest['conversationHistory']
+) {
+  const incoming = normalizeClientConversationHistory(clientHistory);
+  if (!incoming.length) return;
+
+  const existing = oracleMemory.getHistory(userId);
+  if (existing.length >= incoming.length) return;
+
+  oracleMemory.clearHistory(userId);
+  for (const message of incoming) {
+    oracleMemory.addMessage(userId, {
+      role: message.role,
+      content: message.content,
+      timestamp: message.timestamp ? new Date(message.timestamp) : new Date(),
+    });
+  }
+}
 
 function getOracleLlmConfig() {
-  const rawProvider = (process.env.LLM_PROVIDER || 'xai').toLowerCase();
-  const provider: LlmProvider = rawProvider === 'groq' ? 'groq' : 'xai';
-
-  if (provider === 'groq') {
-    return {
-      provider,
-      apiUrl: process.env.GROQ_API_URL || 'https://api.groq.com/openai/v1/chat/completions',
-      apiKey: process.env.GROQ_API_KEY,
-      model: process.env.GROQ_MODEL || 'llama-3.3-70b-versatile',
-      envKeyName: 'GROQ_API_KEY',
-    };
-  }
-
-  return {
-    provider,
-    apiUrl: process.env.XAI_API_URL || 'https://api.x.ai/v1/chat/completions',
-    apiKey: process.env.XAI_API_KEY,
-    model: process.env.XAI_MODEL || 'grok-3-fast',
-    envKeyName: 'XAI_API_KEY',
-  };
+  return getLlmConfig();
 }
 
 /**
@@ -78,7 +123,12 @@ export async function POST(request: NextRequest) {
       oracleMode = 'auto',
       includeLikelihood = true,
       ancientLayer = false,
+      atmospherePacket,
+      dualPersonality,
+      conversationHistory: clientConversationHistory,
     } = body;
+
+    seedOracleMemoryFromClient(userId, clientConversationHistory);
 
     if (!question || question.trim().length === 0) {
       return NextResponse.json(
@@ -87,64 +137,67 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // ========== ADAPTIVE MODE DETECTION ==========
-    // Determine if this is an astro-specific question or casual conversation
-    let activeMode = oracleMode === 'auto' ? detectQueryMode(question) : oracleMode === 'casual' ? 'casual' : 'astro';
-    const shouldSkipPercentages = shouldSkipStructure(question) && !includeLikelihood;
-    
-    console.log(`[Oracle Chat] Mode detection: question="${question.substring(0, 40)}..." → ${activeMode} mode (skip_structure=${shouldSkipPercentages})`);
+    // Free tier: hard daily message cap (paid unlimited). Enforce before any LLM work.
+    const quota = await consumeOracleQuota();
+    if (!quota.allowed) {
+      const denied = oracleQuotaDeniedResponse(quota);
+      return NextResponse.json(denied.body, { status: denied.status });
+    }
 
-    // ========== CASUAL MODE FAST PATH ==========
-    // If casual mode and not a chart-specific question, return immediate raspy response
-    if (activeMode === 'casual') {
-      console.log('[Oracle Chat] ✨ Casual mode activated - generating empathetic response');
-      
+    // ========== ADAPTIVE MODE ==========
+    // Small talk only uses casual path when there is no chart/atmosphere to ground answers.
+    // With app data present, always use full Merlin (interactive + sight).
+    let activeMode =
+      oracleMode === 'auto'
+        ? detectQueryMode(question)
+        : oracleMode === 'casual'
+          ? 'casual'
+          : 'astro';
+    const hasAppData = Boolean(
+      birthChart ||
+        atmospherePacket ||
+        (birthChart?.planets || birthChart?.positions || []).length
+    );
+    if (activeMode === 'casual' && hasAppData) {
+      activeMode = 'astro';
+    }
+    const discussionTurn = classifyDiscussionTurn({
+      question,
+      oracleMode,
+      includeLikelihood,
+    });
+
+    console.log(
+      `[Oracle Chat] Mode: question="${question.substring(0, 40)}..." → ${activeMode} (appData=${hasAppData}, discussion=${discussionTurn.register}, percentages=${discussionTurn.allowPercentages}, reason=${discussionTurn.reason})`
+    );
+
+    // ========== CASUAL FAST PATH (no chart / no weather) ==========
+    if (activeMode === 'casual' && !hasAppData) {
+      console.log('[Oracle Chat] Casual small-talk path (no chart loaded)');
       try {
-        // Get user context for tone if available
-        let casualContext = undefined;
-        if (userId && userId !== 'anonymous') {
-          try {
-            const userCtx = await getUserContextSnapshot(userId);
-            casualContext = {
-              birthChart,
-              transits: birthChart ? { significant: [] } : undefined,
-              stormsReport: userCtx ? { storms: [] } : undefined,
-            };
-          } catch {
-            // Continue without context
-          }
-        }
+        const casualResponse = await generateCasualResponse(question, userId, {
+          birthChart,
+          atmospherePacket,
+        });
 
-        const casualResponse = await generateCasualResponse(question, userId, casualContext);
-        
-        // Add to conversation memory
         const userMessage: OracleMessage = {
           role: 'user',
           content: question,
           timestamp: new Date(),
         };
         oracleMemory.addMessage(userId, userMessage);
-
-        const assistantMessage: OracleMessage = {
+        oracleMemory.addMessage(userId, {
           role: 'assistant',
           content: casualResponse,
           timestamp: new Date(),
-        };
-        oracleMemory.addMessage(userId, assistantMessage);
+        });
 
-        // Return as streaming response to keep a single wire format for all chat modes.
         const encoder = new TextEncoder();
         const stream = new ReadableStream({
           start(controller) {
             controller.enqueue(
-              encoder.encode(
-                JSON.stringify({
-                  type: 'chunk',
-                  content: casualResponse,
-                }) + '\n'
-              )
+              encoder.encode(JSON.stringify({ type: 'chunk', content: casualResponse }) + '\n')
             );
-
             controller.enqueue(
               encoder.encode(
                 JSON.stringify({
@@ -156,7 +209,6 @@ export async function POST(request: NextRequest) {
                 }) + '\n'
               )
             );
-
             controller.close();
           },
         });
@@ -169,48 +221,80 @@ export async function POST(request: NextRequest) {
           },
         });
       } catch (error) {
-        console.warn('[Oracle Chat] Casual mode generation failed:', error);
-        // Fall through to full oracle mode as fallback
+        console.warn('[Oracle Chat] Casual path failed, falling through to full oracle:', error);
         activeMode = 'astro';
       }
     }
 
-    // ========== FULL ORACLE MODE (ASTRO QUESTIONS) ==========
-    console.log('[Oracle Chat] 🔮 Full oracle mode - structured response with chart context');
+    // ========== FULL MERLIN (app sight + conversation) ==========
+    console.log('[Oracle Chat] Full Merlin path — chart / weather / interactive');
 
-    // Get conversation history
+    // Get conversation history. Cards already in the thread teach the next
+    // reply to copy Headline / Why / Move and the same two scores.
     const history = oracleMemory.getHistory(userId);
+    const promptHistory = discussionTurn.allowPercentages
+      ? history
+      : history.map((message) =>
+          message.role === 'assistant'
+            ? { ...message, content: scrubPriorAssistantReply(message.content) }
+            : message,
+        );
 
     // Calculate real-time transit and forecast data if birth chart provided
     let transits: TransitData | undefined;
     let dailyForecast;
     let stormsReport;
+    let computedDual: ReturnType<typeof getMBTIDual> | null = null;
     
     // Support both .planets (BirthChartData) and .positions (legacy) field names
-    const natalPlanets = birthChart?.planets || birthChart?.positions || [];
+    const natalPlanets = natalPointsForTransits(birthChart || {});
     
     if (natalPlanets.length > 0) {
       try {
         console.log('[Oracle Chat] Calculating current transits for chart awareness');
-        // Get current transits
-        const transitMatches = getCurrentTransits(natalPlanets);
-        
-        // Categorize transits
-        const significant = transitMatches.filter((t: any) => t.exact || t.orb < 1.5);
-        const approaching = transitMatches.filter((t: any) => !t.exact && t.orb >= 1.5 && t.orb < 3);
-        
+        const asOf = new Date();
+        const today = getLocalCalendarDate(asOf);
+        const transitMatches = getCurrentTransits(natalPlanets, asOf);
+        const horizonHits = [
+          ...collectHorizonHits(
+            (date) => getTransitsForDate(natalPlanets, calendarDateToLocalNoon(date)),
+            today,
+            7,
+          ),
+          ...detectHouseIngressHits(
+            getTransitingPositions(asOf),
+            birthChart?.houses,
+            today,
+          ),
+        ];
+        const mentionWorthy = selectMentionWorthy(horizonHits, today);
+        const livedThemes = withReflection(
+          extractLivedThemesFromMention(mentionWorthy, {
+            planets: natalPlanets,
+            houses: birthChart?.houses,
+            aspects: birthChart?.aspects,
+            ascendantSign: birthChart?.ascendant?.sign,
+          }),
+        );
+        const significant = mentionWorthy.now.map(toOracleTransit);
+        const approaching = mentionWorthy.upcoming.map(toOracleTransit);
+
         transits = {
           all: transitMatches,
           significant,
           approaching,
+          mentionWorthy,
+          livedThemes,
           summary: {
             total: transitMatches.length,
             exact: significant.length,
-            approaching: approaching.length
-          }
+            approaching: approaching.length,
+          },
         };
-        
-        console.log(`[Oracle Chat] Found ${transits.summary.total} transits (${transits.summary.exact} exact, ${transits.summary.approaching} approaching)`);
+
+        console.log(
+          `[Oracle Chat] ${transits.summary.total} in-orb; mentioning ${mentionWorthy.mentioned.length} (headline=${mentionWorthy.headline?.label || 'none'})`,
+        );
         
         // Get today's forecast — ensure planets field is populated for the forecast engine
         const chartForForecast = { ...birthChart, planets: natalPlanets };
@@ -219,21 +303,49 @@ export async function POST(request: NextRequest) {
 
         // Compute MBTI and weekly storms so Grok can use the same navigation intelligence as dashboard cards
         const mbtiFromChart = (birthChart as any)?.personalitySnapshot?.finalType;
-        const mbtiDual = mbtiFromChart ? null : getMBTIDual(chartForForecast as BirthChartData);
-        const mbtiForStorms = mbtiType || mbtiFromChart || mbtiDual?.type;
-        stormsReport = detectWeeklyStorms(chartForForecast as BirthChartData, mbtiForStorms as any);
-        console.log(`[Oracle Chat] Weekly storms context: ${stormsReport.storms.length} storm(s), MBTI=${mbtiForStorms || 'n/a'}`);
+        const snapshot = (birthChart as any)?.personalitySnapshot as
+          | { firmware?: string; hardware?: string; finalType?: string }
+          | undefined;
+        const needsDualCompute = !snapshot?.firmware || !snapshot?.hardware;
+        computedDual = needsDualCompute ? getMBTIDual(chartForForecast as BirthChartData) : null;
+        const mbtiForStorms = mbtiType || mbtiFromChart || computedDual?.type;
+        stormsReport = detectWeeklyStorms(chartForForecast as BirthChartData, mbtiForStorms as any, 30);
+        console.log(
+          `[Oracle Chat] Storm playbook: ${stormsReport.storms.length} storm(s), MBTI=${mbtiForStorms || 'n/a'}, riskFromClient=${Boolean(atmospherePacket?.risk)}`
+        );
       } catch (error) {
         console.warn('[Oracle Chat] Could not calculate transits/forecast:', error);
         // Continue without transit data - oracle will still work with natal chart only
       }
     }
 
+    const snapshot = (birthChart as any)?.personalitySnapshot as
+      | { firmware?: string; hardware?: string; finalType?: string }
+      | undefined;
     const derivedMbtiType =
       mbtiType ||
-      (birthChart as any)?.personalitySnapshot?.finalType ||
+      snapshot?.finalType ||
       (birthChart as any)?.mbti?.type ||
       stormsReport?.mbtiType;
+
+    const resolvedDual = {
+      core:
+        dualPersonality?.core ||
+        snapshot?.firmware ||
+        computedDual?.firmware?.type ||
+        null,
+      mask:
+        dualPersonality?.mask ||
+        snapshot?.hardware ||
+        computedDual?.hardware?.type ||
+        null,
+      final:
+        dualPersonality?.final ||
+        snapshot?.finalType ||
+        computedDual?.type ||
+        derivedMbtiType ||
+        null,
+    };
 
     let userContext = null;
     let detectedPattern = null as { key: string; label: string; confidence: number } | null;
@@ -313,14 +425,26 @@ export async function POST(request: NextRequest) {
       progressedChart,
       transits,
       dailyForecast,
+      atmospherePacket: atmospherePacket || undefined,
       userContext,
       stormsReport,
-      conversationHistory: history,
+      conversationHistory: promptHistory,
+      currentQuestion: question,
       userId,
       currentDate: new Date(),
       plainEnglish,
-      mbtiType: derivedMbtiType,
+      mbtiType: resolvedDual.final || derivedMbtiType,
+      coreType: resolvedDual.core,
+      maskType: resolvedDual.mask,
+      integratedType: resolvedDual.final,
+      dualPersonality: {
+        core: resolvedDual.core || undefined,
+        mask: resolvedDual.mask || undefined,
+        final: resolvedDual.final || undefined,
+      },
       tonePreset,
+      oracleMode,
+      includeLikelihood,
       patternMirror,
     };
 
@@ -332,17 +456,25 @@ export async function POST(request: NextRequest) {
     };
     oracleMemory.addMessage(userId, userMessage);
 
-    // Build system prompt with chart context
+    // One writer: VOICE STRATEGY is already in the system prompt.
+    // Do not wrap this stream in generateMessage — that would be a second model.
     const baseSystemPrompt = buildOracleSystemPrompt(context);
+    const conversationalAddon = shouldSkipStructure(question)
+      ? `\n\nEMOTIONAL CARE MODE: The user may be raw. Stay steady and intelligent. Lead with recognition of their state, then one grounding observation from live data if available, then one small reversible step. No percentages dump. No lectures.`
+      : '';
     const ancientEnabled = wantsAncientLayer(question, { ancientLayer });
     const ancientPromptAddon = ancientEnabled
-      ? `\n\nANCIENT LAYER: ENABLED\n- Keep Merlin's raspy oracle voice.\n- Start with a fluent direct read (no strict word cap).\n- If the user asks deeper/expand/ancient layer/old story/go on/say more/keep going, expand into richer multi-paragraph depth.\n- Weave one ancient-source line (Babylonian omen, Ptolemy, Surya Siddhanta, or Hermetic framing) into modern transit language.\n- Add personal chart relevance when available.\n- End with one practical nudge.`
+      ? `\n\nANCIENT LAYER: ENABLED\n- Keep Merlin's composed intellectual voice.\n- Start with a fluent direct read.\n- If they ask deeper/expand/ancient/old story, add one classical or Hermetic framing line tied to their actual transit data.\n- End with one practical nudge.`
       : '';
-    const systemPrompt = `${baseSystemPrompt}${ancientPromptAddon}`;
+    const systemPrompt = `${baseSystemPrompt}${conversationalAddon}${ancientPromptAddon}`;
+
+    console.log(
+      `[Oracle Chat] Context sight: chart=${Boolean(birthChart)} risk=${Boolean(atmospherePacket?.risk)} storms=${stormsReport?.storms?.length ?? 0} transits=${transits?.summary?.total ?? 0} dual=${Boolean(dualPersonality?.core)}`
+    );
 
     // Convert conversation history to OpenAI-compatible chat format
     const messages = [
-      ...history.map(msg => ({
+      ...promptHistory.map(msg => ({
         role: msg.role as 'user' | 'assistant',
         content: msg.content,
       })),
@@ -377,28 +509,35 @@ export async function POST(request: NextRequest) {
             `[Oracle Chat] Starting ${llmConfig.provider} stream for user: ${userId}, question: "${question.substring(0, 50)}..."`
           );
 
+          const llmMessages = [
+            {
+              role: 'system' as const,
+              content: systemPrompt,
+            },
+            ...messages.map((m) => ({
+              role: m.role,
+              content: m.content,
+            })),
+          ];
+          const maxTokens = oracleMaxTokensForQuestion(question);
+
           const llmResponse = await fetch(llmConfig.apiUrl, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
               Authorization: `Bearer ${llmConfig.apiKey}`,
             },
-            body: JSON.stringify({
-              model: llmConfig.model,
-              messages: [
+            body: JSON.stringify(
+              buildChatCompletionBody(
                 {
-                  role: 'system',
-                  content: systemPrompt,
+                  messages: llmMessages,
+                  temperature: 0.72,
+                  maxTokens,
+                  stream: true,
                 },
-                ...messages.map(m => ({
-                  role: m.role,
-                  content: m.content,
-                })),
-              ],
-              temperature: 0.8,
-              max_tokens: 2000,
-              stream: true,
-            }),
+                llmConfig,
+              ),
+            ),
           });
 
           if (!llmResponse.ok) {
@@ -433,6 +572,20 @@ export async function POST(request: NextRequest) {
           let fullResponse = '';
           const decoder = new TextDecoder();
           let sseBuffer = '';
+          // Hold conversation replies until they pass the card check.
+          // Streaming a Headline / Why / Move draft would show the user the reject.
+          const holdReply = !discussionTurn.allowPercentages;
+          const pushChunk = (content: string) => {
+            if (!content || holdReply) return;
+            controller.enqueue(
+              encoder.encode(
+                JSON.stringify({
+                  type: 'chunk',
+                  content,
+                }) + '\n'
+              )
+            );
+          };
 
           while (true) {
             const { done, value } = await reader.read();
@@ -450,18 +603,10 @@ export async function POST(request: NextRequest) {
 
                 try {
                   const parsed = JSON.parse(data);
-                  const content = parsed.choices?.[0]?.delta?.content;
+                  const content = extractChatDeltaText(parsed);
                   if (content) {
                     fullResponse += content;
-                    // Send streaming chunk to client
-                    controller.enqueue(
-                      encoder.encode(
-                        JSON.stringify({
-                          type: 'chunk',
-                          content,
-                        }) + '\n'
-                      )
-                    );
+                    pushChunk(content);
                   }
                 } catch {
                   // Skip parse errors in stream
@@ -477,21 +622,36 @@ export async function POST(request: NextRequest) {
             if (data !== '[DONE]') {
               try {
                 const parsed = JSON.parse(data);
-                const content = parsed.choices?.[0]?.delta?.content;
+                const content = extractChatDeltaText(parsed);
                 if (content) {
                   fullResponse += content;
-                  controller.enqueue(
-                    encoder.encode(
-                      JSON.stringify({
-                        type: 'chunk',
-                        content,
-                      }) + '\n'
-                    )
-                  );
+                  pushChunk(content);
                 }
               } catch {
                 // Ignore trailing parse errors
               }
+            }
+          }
+
+          if (!fullResponse.trim()) {
+            console.warn(
+              `[Oracle] Empty stream from ${llmConfig.provider}/${llmConfig.model}; retrying without stream`,
+            );
+            try {
+              const fallback = await chatCompletion(
+                {
+                  messages: llmMessages,
+                  temperature: 0.72,
+                  maxTokens,
+                },
+                llmConfig,
+              );
+              if (fallback.trim()) {
+                fullResponse = fallback.trim();
+                pushChunk(fullResponse);
+              }
+            } catch (fallbackError) {
+              console.error('[Oracle] Non-stream fallback failed:', fallbackError);
             }
           }
 
@@ -508,40 +668,99 @@ export async function POST(request: NextRequest) {
             return;
           }
 
-          // After streaming complete, generate enhancements
-          const tactics = generateTacticalSuggestions(fullResponse, birthChart, context);
-          const forecast = generateMicroForecast(new Date(), birthChart, transits);
-          const level = identifyCurrentLevel(context);
+          const cardBreak = holdReply && replyBreaksConversation(fullResponse, false);
+          const captureDefault =
+            holdReply &&
+            replyDefaultsToCapture(fullResponse) &&
+            !questionAskedToCapture(question);
+          if (cardBreak || captureDefault) {
+            const reasons = [
+              cardBreak
+                ? 'You answered with a Headline / Why / Move weather card and cited the day\'s scores.'
+                : '',
+              captureDefault
+                ? 'You resolved the turn by telling them to write something down. That is not the move unless they asked to draft or capture something.'
+                : '',
+            ];
+            console.warn('[Oracle Chat] Rejected reply; rewriting', {
+              cardBreak,
+              captureDefault,
+            });
+            try {
+              const rewritten = await chatCompletion(
+                {
+                  messages: [
+                    ...llmMessages,
+                    { role: 'assistant', content: fullResponse },
+                    {
+                      role: 'user',
+                      content: formatRejectedReplyRewrite(question, reasons),
+                    },
+                  ],
+                  temperature: 0.85,
+                  maxTokens,
+                },
+                llmConfig,
+              );
+              if (rewritten.trim()) fullResponse = rewritten.trim();
+            } catch (rewriteError) {
+              console.warn('[Oracle Chat] Card rewrite failed', rewriteError);
+            }
+            if (replyBreaksConversation(fullResponse, false)) {
+              const stripped = stripWeatherCardShape(fullResponse);
+              if (stripped.length > 80) fullResponse = stripped;
+            }
+          }
+          if (holdReply) {
+            controller.enqueue(
+              encoder.encode(
+                JSON.stringify({
+                  type: 'chunk',
+                  content: fullResponse,
+                }) + '\n'
+              )
+            );
+          }
 
-          // Send enhancements as separate JSON objects
-          controller.enqueue(
-            encoder.encode(
-              JSON.stringify({
-                type: 'tactics',
-                data: tactics,
-              }) + '\n'
-            )
-          );
+          // Identity deep-dives are the reading. Don't pin a sentence as a "move"
+          // or hang silent-temple garnish under a finished answer.
+          const skipGarnish = isIdentityDualQuestion(question);
+          if (!skipGarnish) {
+            const tactics = generateTacticalSuggestions(fullResponse, birthChart, context);
+            const forecast = generateMicroForecast(new Date(), birthChart, transits);
+            const level = identifyCurrentLevel(context);
 
-          controller.enqueue(
-            encoder.encode(
-              JSON.stringify({
-                type: 'forecast',
-                data: forecast,
-              }) + '\n'
-            )
-          );
+            if (tactics.length > 0) {
+              controller.enqueue(
+                encoder.encode(
+                  JSON.stringify({
+                    type: 'tactics',
+                    data: tactics,
+                  }) + '\n'
+                )
+              );
+            }
 
-          controller.enqueue(
-            encoder.encode(
-              JSON.stringify({
-                type: 'level',
-                data: level,
-              }) + '\n'
-            )
-          );
+            controller.enqueue(
+              encoder.encode(
+                JSON.stringify({
+                  type: 'forecast',
+                  data: forecast,
+                }) + '\n'
+              )
+            );
 
-          if (progression) {
+            controller.enqueue(
+              encoder.encode(
+                JSON.stringify({
+                  type: 'level',
+                  data: level,
+                }) + '\n'
+              )
+            );
+          }
+
+          if (progression && !skipGarnish) {
             controller.enqueue(
               encoder.encode(
                 JSON.stringify({

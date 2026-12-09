@@ -5,8 +5,31 @@ import "server-only";
 import { BirthChartData } from '@/types/astrology';
 import { Timeline } from '@/lib/timeline-service';
 import { DailyForecast } from '@/lib/astrology/ephemeris';
+import type { AtmospherePacket } from '@/lib/atmosphere/types';
 import type { PersistentUserContextSnapshot } from '@/lib/user-context';
-import oraclePhrases from '@/data/oracle-phrases.json';
+import { formatScorePairContext, formatStormWatchScoreLine } from '@/lib/atmosphere/score-labels';
+import { MERLIN_VOICE_SYSTEM_BLOCK } from '@/lib/voice/merlin-voice';
+import { classifyIntent } from '@/lib/personality/intent';
+import { buildVoiceProfile, buildVoiceStrategyBlock } from '@/lib/personality/profile';
+import {
+  DEFAULT_ORACLE_MAX_WORDS,
+  IDENTITY_DEEP_DIVE_MAX_WORDS,
+  IDENTITY_DEEP_DIVE_MIN_WORDS,
+  isIdentityDualQuestion,
+} from '@/lib/chat-adapter';
+import {
+  classifyDiscussionTurn,
+  formatDiscussionControllerBlock,
+} from '@/lib/discussion-controller';
+import type { MentionWorthySet } from '@/lib/astrology/mention-worthy';
+import type { LivedThemePacket } from '@/lib/astrology/lived-themes';
+import type { LivedMeaningPacket, ReflectionPacket } from '@/lib/astrology/meaning-synthesis';
+import { asksForSecondaryTool } from '@/lib/oracle-secondary';
+import {
+  asksForNearTermWatch,
+  formatFutureSightForOracle,
+  futureSightFromRisk,
+} from '@/lib/atmosphere/future-sight';
 
 export interface OracleMessage {
   role: 'user' | 'assistant';
@@ -28,6 +51,8 @@ export interface TransitData {
   }>;
   significant: Array<any>;
   approaching: Array<any>;
+  mentionWorthy?: MentionWorthySet;
+  livedThemes?: LivedMeaningPacket;
   summary: {
     total: number;
     exact: number;
@@ -41,6 +66,7 @@ export interface OracleContext {
   progressedChart?: any;
   transits?: TransitData; // Current transits vs natal
   dailyForecast?: DailyForecast; // Today's ephemeris forecast
+  atmospherePacket?: AtmospherePacket; // Unified sky tone from Atmosphere Engine
   userContext?: PersistentUserContextSnapshot | null;
   stormsReport?: {
     storms: Array<{
@@ -49,17 +75,46 @@ export interface OracleContext {
       intensity: 'severe' | 'moderate' | 'mild';
       lifeArea: string;
       navigation: string;
+      category?: string;
+      categoryLabel?: string;
+      confidence?: number;
+      plainTitle?: string;
+      plainExpect?: string;
+      when?: {
+        summary?: string;
+        dateLabel?: string;
+        relativeLabel?: string;
+        daysUntil?: number;
+      };
+      actionableSteps?: string[];
+      avoidSteps?: string[];
     }>;
     clearDays: string[];
     weekSummary: string;
     mbtiType?: string;
+    horizonDays?: number;
   };
   conversationHistory: OracleMessage[];
+  /** Latest user ask — used to pick voice intent before the model writes. */
+  currentQuestion?: string;
   userId?: string;
   currentDate?: Date;
   plainEnglish?: boolean; // "Clarity Mode" - strip astro jargon
-  mbtiType?: string; // MBTI personality type for storm cross-reference
+  mbtiType?: string; // MBTI personality type for storm cross-reference (prefer core / final)
+  coreType?: string | null;
+  maskType?: string | null;
+  integratedType?: string | null;
+  /** Dual chart personality — Core (inner) + Mask (outer) */
+  dualPersonality?: {
+    core?: string;
+    mask?: string;
+    final?: string;
+  } | null;
   tonePreset?: 'warm' | 'direct' | 'mystic' | 'strategic';
+  /** Auto decides reading vs conversation. Casual forces conversation. Detailed forces a reading. */
+  oracleMode?: 'auto' | 'casual' | 'detailed';
+  /** When false, reading turns describe meters in words and cite no percents. */
+  includeLikelihood?: boolean;
   patternMirror?: {
     dominant?: {
       pattern: string;
@@ -315,8 +370,112 @@ const TRANSIT_ASPECT_ACTION: Record<string, string> = {
  * Format current transits into readable context for oracle
  * Includes physical domain interpretation per transit
  */
+function formatReflectionContext(reflection: ReflectionPacket): string {
+  const interactions = reflection.interactions
+    .map((item) => `${item.themeA} × ${item.themeB} → ${item.interaction}`)
+    .join('; ');
+  const supporting = reflection.supportingThemes
+    .map((item) => `${item.theme} (${item.meaningDensity})`)
+    .join(' · ');
+
+  return `
+REFLECTION (THE STORYLINE — AUTHORITATIVE over isolated themes and transits):
+- Framing: one coherent symbolic story. NOT a forecast. No timeline, outcome, or event claims.
+- Meta-theme: ${reflection.metaTheme}
+- Theme: ${reflection.hierarchy.theme}
+- Subthemes: ${reflection.subThemes.join(', ')}
+- Core tension (speak this, not a plot): ${reflection.coreTension}
+- Developmental process: ${reflection.developmentalStage} · archetype for language only: ${reflection.archetype}
+- Meaning density ${reflection.meaningDensity} (strength × coherence ${reflection.themeCoherence}) · signal ${reflection.signalStrength} · interpretation confidence ${reflection.interpretationConfidence}%
+- Interior intensity ${reflection.internalIntensity} · external visibility ${reflection.externalVisibility} · persistence ${reflection.persistence}
+${interactions ? `- Theme interaction (often the real meaning): ${interactions}` : ''}
+${supporting ? `- Supporting currents: ${supporting}` : ''}
+- Reflective question (from the tension, not from an aspect): ${reflection.reflectivePrompt}
+- Use rule: Open with the tension. Ask the question. Do not announce a period, predict an event, or list transits unless asked. Archetype is diction, not destiny.
+  `.trim();
+}
+
+function formatLivedThemesContext(packet: LivedThemePacket | undefined): string {
+  if (!packet || packet.themes.length === 0) return '';
+
+  const reflection =
+    'reflection' in packet && packet.reflection
+      ? formatReflectionContext(packet.reflection as ReflectionPacket)
+      : '';
+
+  const themeLines = packet.themes.slice(0, 4).map((theme, index) => {
+    const contributors = theme.contributors.map((c) => c.label).join(' + ');
+    return `  ${index + 1}. ${theme.theme}
+     impact ${theme.impact} · pressure ${theme.pressure} · growth ${theme.growth} · instability ${theme.instability} · visibility ${theme.visibility}
+     signal ${theme.signalStrength} · interpretation confidence ${theme.interpretationConfidence}% · natal resonance ${theme.natalResonance} · tension ${theme.internalTension}
+     contributors: ${contributors}`;
+  });
+  const domains = Object.entries(packet.domains)
+    .filter(([, value]) => value > 0)
+    .sort((a, b) => b[1] - a[1])
+    .map(([name, value]) => `${name} ${value}`)
+    .join(' · ');
+
+  return `
+${reflection ? `${reflection}\n\n` : ''}SYMBOLIC THEMES (supporting evidence under the storyline — do not lead with these):
+- Framing: areas of emphasis. NOT event prediction.
+- Top themes:
+${themeLines.join('\n')}
+${domains ? `- Life-area density: ${domains}` : ''}
+  `.trim();
+}
+
 function formatTransitsContext(transits: TransitData | undefined): string {
   if (!transits || transits.all.length === 0) return '';
+
+  const mention = transits.mentionWorthy;
+  if (mention && mention.mentioned.length > 0) {
+    const line = (item: (typeof mention.mentioned)[number]) => {
+      const when =
+        item.daysToPeak > 0
+          ? `peaks in ${item.daysToPeak}d`
+          : item.phase === 'releasing'
+            ? 'separating'
+            : 'active now';
+      const pass = item.pass
+        ? ` · ${item.pass.kind} pass (${item.pass.meaning})`
+        : '';
+      return `  • ${item.label} — ${item.orb.toFixed(1)}° · ${when} · impact ${item.impact}/100 · valence ${item.valence} · certainty ${item.certainty}%${pass}\n    why: ${item.why}`;
+    };
+    const headline = mention.headline ? line(mention.headline) : '  (none)';
+    const now = mention.now
+      .filter((item) => item.eventId !== mention.headline?.eventId)
+      .map(line)
+      .join('\n');
+    const upcoming = mention.upcoming
+      .filter((item) => item.eventId !== mention.headline?.eventId)
+      .map(line)
+      .join('\n');
+    const cluster = mention.headlineCluster
+      ? `  • ${mention.headlineCluster.theme} (natal ${mention.headlineCluster.target}) — strength ${mention.headlineCluster.strength} · valence ${mention.headlineCluster.valence} · certainty ${mention.headlineCluster.certainty}%\n    members: ${mention.headlineCluster.members.map((m) => m.label).join(' + ')}\n    ${mention.headlineCluster.why}`
+      : '';
+    const domains = mention.domains
+      ? Object.entries(mention.domains)
+          .filter(([, value]) => value > 0)
+          .sort((a, b) => b[1] - a[1])
+          .map(([name, value]) => `${name} ${value}`)
+          .join(' · ')
+      : '';
+
+    return `
+MENTION-WORTHY TRANSITS (AUTHORITATIVE for what to say out loud — do NOT list the rest):
+- ~${transits.summary.total} contacts are in detection orb. Only the ones below are worth a sentence.
+- Impact ≠ positivity. High impact + valence 0 is transformation, not "good" or "bad."
+- Humans experience THEMES (clusters on one natal point), not isolated aspects.
+${cluster ? `- Headline theme (lead with this, not aspect soup):\n${cluster}` : ''}
+- Headline contact:
+${headline}
+${now ? `- Also now:\n${now}` : '- Also now: none'}
+${upcoming ? `- Upcoming this week:\n${upcoming}` : '- Upcoming this week: none'}
+${domains ? `- Domain pressure: ${domains}` : ''}
+- Use rule: If a theme cluster exists, narrate the cluster. Mention at most one supporting now-hit and one upcoming peak. Include pass meaning when it is retrograde or final. Ignore Moon weather unless it is the headline. Soft outer-to-outer is background — do not mention. MBTI may change coping advice only — never the forecast itself.
+  `.trim();
+  }
 
   const exactTransits = transits.significant.slice(0, 6);
   const approachingTransits = transits.approaching.slice(0, 4);
@@ -348,16 +507,199 @@ Total active transits: ${transits.summary.total} | Exact: ${transits.summary.exa
   `.trim();
 }
 
+function pressureBand(value: number): 'high' | 'elevated' | 'mixed' | 'quiet' {
+  if (value >= 75) return 'high';
+  if (value >= 55) return 'elevated';
+  if (value >= 35) return 'mixed';
+  return 'quiet';
+}
+
+/**
+ * Format LifeRiskPacket — score-first transit impact (authoritative for "is life friction elevated?")
+ * Conversation turns hide the figures so the model cannot recite them.
+ */
+function formatLifeRiskContext(
+  packet: AtmospherePacket | undefined,
+  speakScores = true,
+): string {
+  const risk = packet?.risk;
+  if (!risk) return '';
+
+  if (!speakScores) {
+    const driverNames = risk.topDrivers
+      .slice(0, 4)
+      .map((d) => d.label)
+      .filter(Boolean);
+    const domainNames = risk.domains
+      .filter((d) => d.friction >= 40 || d.support >= 40)
+      .slice(0, 4)
+      .map((d) => d.label);
+    return `
+LIFE PRESSURE (background only — do not recite, do not cite a number):
+- Disruption is ${risk.elevatedDisruption ? 'elevated' : 'not elevated'}. Felt pressure is ${pressureBand(risk.overallFriction)}.
+- Drivers: ${driverNames.join('; ') || 'none named'}
+- Domains in play: ${domainNames.join(', ') || 'quiet'}
+- Use rule: let this color judgment. Do not open with it. Do not quote symbolic intensity, friction load, reading confidence, or any percent. Do not copy a canned move.
+  `.trim();
+  }
+
+  const drivers = risk.topDrivers
+    .slice(0, 5)
+    .map(
+      (d) =>
+        `  • ${d.label} — friction load ${d.friction}/100 (heuristic) · ${d.kind}${d.phase ? ` · ${d.phase}` : ''}${
+          d.domains?.length ? ` · domains: ${d.domains.join(', ')}` : ''
+        }`
+    )
+    .join('\n');
+
+  const frictionWindows = risk.frictionWindows
+    .slice(0, 6)
+    .map((w) => {
+      const when =
+        typeof w.daysToPeak === 'number'
+          ? `~${w.daysToPeak}d to peak`
+          : w.peakAt
+            ? w.peakAt.slice(0, 10)
+            : 'timing TBD';
+      return `  • ${w.label} — friction load ${w.friction}/100 · ${when}`;
+    })
+    .join('\n');
+
+  const supportWindows = risk.supportWindows
+    .slice(0, 3)
+    .map((w) => `  • ${w.label} — support opening`)
+    .join('\n');
+
+  const domains = risk.domains
+    .filter((d) => d.friction >= 40 || d.support >= 40)
+    .slice(0, 6)
+    .map((d) => `  • ${d.label}: theme emphasis, friction load ${d.friction} / support ${d.support}`)
+    .join('\n');
+
+  const peak = risk.nextFrictionPeak
+    ? `${risk.nextFrictionPeak.label} (friction load ${risk.nextFrictionPeak.friction}${
+        typeof risk.nextFrictionPeak.daysToPeak === 'number'
+          ? `, ~${risk.nextFrictionPeak.daysToPeak}d`
+          : ''
+      })`
+    : 'none scored';
+
+  return `
+LIFE PRESSURE / TRANSIT IMPACT (AUTHORITATIVE — answer "is disruption or friction elevated?" from THIS first):
+- These figures are heuristic intensity, not calibrated probabilities and not the chance of an outcome.
+- Horizon: ${risk.windowDays} days · Date anchor: ${risk.date}
+- Level: ${risk.level.toUpperCase()}
+- Friction load (hard-aspect pressure): ${risk.overallFriction}/100
+- Elevated disruption flag: ${risk.elevatedDisruption ? 'YES' : 'NO'}
+- Reading confidence: ${risk.confidence}/100 (how clean the read is, not how likely an outcome is)
+- Headline: ${risk.headline}
+- One move: ${risk.move}
+- Next hard peak: ${peak}
+- Top drivers:
+${drivers || '  (none)'}
+- Friction windows:
+${frictionWindows || '  (none major)'}
+- Support openings:
+${supportWindows || '  (none major)'}
+- Domain pressure:
+${domains || '  (balanced / quiet)'}
+- Provenance: ${risk.provenance.join(', ')}
+- Use rule: Lead with the pressure level, the disruption flag, the next peak, and one concrete move in human language. Translate drivers into felt life stakes. Do NOT open with aspect soup. Do not call any figure a probability, a risk percent, or a chance. Story is optional depth after the pressure read.
+  `.trim();
+}
+
+/**
+ * Format Atmosphere Engine packet into oracle context
+ */
+function formatAtmosphereContext(
+  packet: AtmospherePacket | undefined,
+  speakScores = true,
+  includeAdvancedTiming = false,
+): string {
+  if (!packet) return '';
+
+  const riskBlock = formatLifeRiskContext(packet, speakScores);
+  const scorePair = speakScores
+    ? formatScorePairContext(
+        packet.tone.label,
+        packet.intensity,
+        packet.risk?.overallFriction,
+      )
+    : `SCORE PAIR: hidden this turn. Felt pressure is ${pressureBand(packet.intensity)}. Do not cite symbolic intensity, friction load, reading confidence, or any percent.`;
+
+  const confluenceLine = packet.confluence.aligned
+    ? `- Signal alignment: YES${packet.confluence.tripleHit ? ' · TRIPLE HIT' : ''} (${packet.confluence.themes.slice(0, 3).join(', ') || 'multiple layers converging'})`
+    : '- Signal alignment: mixed layers';
+
+  const realityLine =
+    packet.realityCheck.source !== 'none'
+      ? speakScores
+        ? `- Reality check: felt intensity ${packet.feltIntensity}/100 vs symbolic intensity ${packet.intensity}/100 (mood signal ${packet.realityCheck.sentimentScore ?? 'n/a'}/100, readiness ×${packet.readinessModifier.toFixed(2)}, branch ${packet.realityCheck.guidanceBranch}). Heuristic, not a probability.`
+        : `- Reality check: mood and sky ${packet.feltIntensity >= packet.intensity - 10 ? 'agree the day is heavy' : 'are out of step'}. Branch ${packet.realityCheck.guidanceBranch}. Do not cite a percent.`
+      : '- Reality check: no check-in or journal signal yet';
+
+  const patternLine =
+    packet.patterns.active.length > 0
+      ? `- Learned patterns: ${packet.patterns.active
+          .slice(0, 3)
+          .map((match) => `${match.patternKey} (${match.sensitivityScore.toFixed(2)})`)
+          .join('; ')}`
+      : '- Learned patterns: none matched today';
+
+  return `
+${riskBlock ? `${riskBlock}\n\n` : ''}${scorePair}
+
+LIFE WEATHER / ATMOSPHERE (secondary tone for today — after life risk):
+- Date: ${packet.date}
+- Life weather tone: ${speakScores ? `${packet.tone.label} (symbolic intensity ${packet.intensity}/100, heuristic)` : pressureBand(packet.intensity)}
+- Felt intensity: ${speakScores ? `${packet.feltIntensity}/100 (readiness modifier ×${packet.readinessModifier.toFixed(2)})` : pressureBand(packet.feltIntensity)}
+- Day rating: ${packet.dayRating}
+- Dominant driver (engine label — translate for the user): ${packet.dominantDriver.label}
+- Why this tone: ${packet.dominantDriver.rationale}
+- Driver source: ${packet.dominantDriver.source}
+- Voice rule: explain what this means for *them* (energy, talks, work, money). Never lead with bare planet lists.
+${realityLine}
+${patternLine}
+${confluenceLine}
+- Lunar context: ${packet.temporal.lunarPhase || 'n/a'}${packet.temporal.lunarSign ? ` in ${packet.temporal.lunarSign}` : ''}
+- Progressed Moon baseline: ${packet.temporal.baselineTemperature}
+${
+  includeAdvancedTiming
+    ? `- Annual profection: ${packet.temporal.profectedSign || 'n/a'} (house ${packet.temporal.profectedHouse || 'n/a'}, time lord ${packet.temporal.timeLord || 'n/a'})
+- Profection theme: ${packet.temporal.themeOfYear || 'n/a'}
+- Solar arc age: ${typeof packet.temporal.solarArcAge === 'number' ? packet.temporal.solarArcAge.toFixed(1) : 'n/a'}
+- Active solar arc hits: ${
+        packet.temporal.solarArcHits?.length
+          ? packet.temporal.solarArcHits
+              .map((hit) => `${hit.directedPlanet} ${hit.aspect} natal ${hit.natalPlanet} (${hit.orb.toFixed(2)}°)`)
+              .join('; ')
+          : 'none within 1°'
+      }`
+    : '- Advanced timing (profection, solar arc, returns): withheld. Use it only if the user asked for that tool.'
+}
+- Reading confidence: ${speakScores ? `${packet.confidence}/100 (cleaner read, not a higher chance of coming true)` : pressureBand(packet.confidence)}
+- Use rule: ${speakScores ? 'Life pressure is primary for timing. Symbolic intensity sets the mood word (Storm Watch at 80+). If you cite a figure, use the SCORE PAIR form, name the meter, and call it a heuristic. Never say it is a probability.' : 'Do not cite a percent. Do not name symbolic intensity or Storm Watch as a number. Answer the person.'}
+  `.trim();
+}
+
 /**
  * Format daily forecast into context
  */
-function formatDailyForecastContext(forecast: DailyForecast | undefined): string {
+function formatDailyForecastContext(
+  forecast: DailyForecast | undefined,
+  speakScores = true,
+): string {
   if (!forecast) return '';
 
   const highlights = forecast.planetaryHighlights.slice(0, 4).join('\n  ');
   const futureSignals = (forecast.futureSignals || [])
     .slice(0, 4)
-    .map((s) => `- ${s.domain}: ${s.signal} (${s.probability}% in ${s.timeframe}) | Move: ${s.action}`)
+    .map((s) =>
+      speakScores
+        ? `- ${s.domain}: ${s.signal} (theme emphasis ${s.probability}/100, heuristic, in ${s.timeframe}) | Move: ${s.action}`
+        : `- ${s.domain}: ${s.signal} (${s.timeframe})`,
+    )
     .join('\n');
   const timingWindows = forecast.timingWindows
     ? `\n- Next 24h: ${forecast.timingWindows.next24Hours}\n- Next 72h: ${forecast.timingWindows.next72Hours}\n- Week Ahead: ${forecast.timingWindows.weekAhead}`
@@ -406,32 +748,105 @@ ${turningPointsStr || 'None in immediate timeframe'}
 /**
  * Format storms report into tactical context for oracle response
  */
-function formatStormsContext(report: OracleContext['stormsReport']): string {
+function formatStormsContext(
+  report: OracleContext['stormsReport'],
+  speakScores = true,
+): string {
   if (!report) return '';
 
-  const topStorms = report.storms.slice(0, 5);
+  const horizon = report.horizonDays ?? 30;
+  const topStorms = report.storms.slice(0, 6);
   const topStormsStr = topStorms
-    .map((s) => `- ${s.date} | ${s.intensity.toUpperCase()} | ${s.title} | ${s.lifeArea}`)
-    .join('\n');
-
-  const navigationHints = topStorms
-    .slice(0, 3)
-    .map((s) => `- ${s.title}: ${s.navigation}`)
+    .map((s) => {
+      const cat = s.categoryLabel || s.category || s.lifeArea;
+      const conf =
+        speakScores && typeof s.confidence === 'number' ? `${s.confidence}% conf` : s.intensity;
+      const when = s.when?.summary || s.date;
+      const title = s.plainTitle || s.title;
+      const steps = s.actionableSteps?.slice(0, 2).join(' | ');
+      return `- [${cat}] ${title} · ${s.intensity} · ${conf}\n  When: ${when}\n  Expect: ${s.plainExpect || s.navigation}\n  Steps: ${steps || s.navigation}`;
+    })
     .join('\n');
 
   return `
-WEEKLY STORMS CONTEXT:
-- Storm count (7-day): ${report.storms.length}
-- MBTI lens used: ${report.mbtiType || 'not available'}
-- Week summary: ${report.weekSummary}
-- Top storm windows:
-${topStormsStr || '- No major storms detected'}
-- Suggested navigation patterns:
-${navigationHints || '- Use proactive planning during calm windows'}
+STORM PLAYBOOK (from app — live life-friction windows):
+- Horizon: ${horizon} days · Storm count: ${report.storms.length}
+- MBTI navigation lens: ${report.mbtiType || 'not available'}
+- Summary: ${report.weekSummary}
+- Clear / quieter days: ${(report.clearDays || []).slice(0, 8).join(', ') || 'n/a'}
+- Storms (category · confidence · when · navigate):
+${topStormsStr || '- No major storms scored'}
+- Use rule: when user asks about storms, pressure, or disruption risk, answer from this playbook first. Cite category + when + confidence in plain language.
   `.trim();
 }
 
-function formatUserContext(userContext: OracleContext['userContext']): string {
+/**
+ * Inventory of live app signals Merlin can honestly claim to "see"
+ */
+function formatAppSightInventory(context: OracleContext, speakScores = true): string {
+  const risk = context.atmospherePacket?.risk;
+  const chart = Boolean(context.birthChart);
+  const dual = context.dualPersonality;
+  const storms = context.stormsReport?.storms?.length ?? 0;
+  const transitExact = context.transits?.summary?.exact ?? 0;
+  const transitTotal = context.transits?.summary?.total ?? 0;
+  const forecast = context.dailyForecast;
+  const hasUserCtx = Boolean(context.userContext);
+  const hasPatterns = Boolean(context.patternMirror?.dominant);
+
+  const lines = [
+    `- Birth chart loaded: ${chart ? 'YES' : 'NO'}`,
+    `- Dual personality: ${
+      dual?.core
+        ? `Core ${dual.core}${dual.mask && dual.mask !== dual.core ? ` / Mask ${dual.mask}` : ''}`
+        : context.mbtiType
+          ? `Type ${context.mbtiType}`
+          : 'not loaded'
+    }`,
+    `- Score pair: ${
+      !context.atmospherePacket
+        ? 'not loaded'
+        : speakScores
+          ? `${formatStormWatchScoreLine(
+              context.atmospherePacket.tone.label,
+              context.atmospherePacket.intensity,
+              risk?.overallFriction,
+            )} — two heuristic meters (symbolic intensity vs friction load); cite both if you cite either, and never call them a probability`
+          : `hidden this turn (${pressureBand(context.atmospherePacket.intensity)} pressure). Do not cite a number.`
+    }`,
+    `- Life risk: ${
+      !risk
+        ? 'not loaded (do not invent pressure scores)'
+        : speakScores
+          ? `level=${risk.level}, friction load=${risk.overallFriction}/100 (heuristic), elevatedDisruption=${risk.elevatedDisruption}, reading confidence=${risk.confidence}/100`
+          : `disruption ${risk.elevatedDisruption ? 'elevated' : 'quiet'}, pressure ${pressureBand(risk.overallFriction)}. Do not cite a number.`
+    }`,
+    `- Atmosphere tone: ${
+      !context.atmospherePacket
+        ? 'not loaded'
+        : speakScores
+          ? `${context.atmospherePacket.tone.label} · symbolic intensity ${context.atmospherePacket.intensity}/100 (heuristic) · driver: ${context.atmospherePacket.dominantDriver.label}`
+          : `${pressureBand(context.atmospherePacket.intensity)} · driver: ${context.atmospherePacket.dominantDriver.label}`
+    }`,
+    `- Storm playbook: ${storms > 0 ? `${storms} storm window(s)` : 'none or not loaded'}`,
+    `- Active transits: ${transitTotal > 0 ? `${transitTotal} total (${transitExact} exact/significant)` : 'not loaded'}`,
+    `- Daily forecast: ${forecast ? `${forecast.day_rating} · ${forecast.moonPhase}` : 'not loaded'}`,
+    `- Persistent life context: ${hasUserCtx ? 'YES' : 'NO'}`,
+    `- Pattern mirror: ${hasPatterns ? `dominant=${context.patternMirror?.dominant?.label}` : 'none'}`,
+  ];
+
+  return `
+APP SIGHT (what you can truthfully see right now — do not claim otherwise):
+${lines.join('\n')}
+- If the user asks "what do you see" or "do you have my chart", answer from this inventory.
+- Never invent placements, storms, scores, or life details not listed here or in the data blocks below.
+  `.trim();
+}
+
+function formatUserContext(
+  userContext: OracleContext['userContext'],
+  includeArc = false,
+): string {
   if (!userContext) return '';
 
   const goals = userContext.goals.length > 0 ? userContext.goals.join(', ') : 'none saved';
@@ -448,8 +863,12 @@ PERSISTENT LIFE CONTEXT:
 - Archetype Name: ${userContext.archetypeName || 'not set'}
 - Pattern Signature: ${userContext.patternSignature || 'not set'}
 - Core Contradiction: ${userContext.coreContradiction || 'not set'}
-- Arc Path: ${userContext.arcPath || 'not set'}
-- Arc Level: ${userContext.arcLevel || 1} (XP: ${userContext.arcXp || 0})
+${
+  includeArc
+    ? `- Arc Path: ${userContext.arcPath || 'not set'}
+- Arc Level: ${userContext.arcLevel || 1} (XP: ${userContext.arcXp || 0})`
+    : '- Life arc path and level: withheld unless the user asks about their arc.'
+}
 - Interaction Count: ${userContext.interactionCount || 0}
 - Context rule: treat this as real-world terrain, not background flavor. If the user asks about jobs, money, housing, relationships, health, or safety, weight this context heavily.
   `.trim();
@@ -513,181 +932,333 @@ ${mirrorInsight ? `- Confrontation note: ${mirrorInsight.message}` : ''}
   `.trim();
 }
 
+const MBTI_CODE_RE = /^[IE][NS][TF][JP]$/i;
+
+function asMbtiCode(value?: string | null): string | null {
+  const raw = (value || '').trim().toUpperCase();
+  return MBTI_CODE_RE.test(raw) ? raw : null;
+}
+
 /**
- * Build system prompt for Merlin 2.0 - Storm-Radar Oracle Engine
- * Predicts emotional, relational, financial, and cosmic storms using:
- * - Real-time transits (current + next 72 hours)
- * - MBTI archetype cross-reference
- * - Daily forecast / Schumann resonance analog
- * - Plain English mode (default) or Oracle Full mode
+ * Core / Mask / Integrated from client dual, natal snapshot, or a single mbtiType.
+ * Firmware = Core, Hardware = Mask. Never invent a third type.
+ */
+export function resolveOracleDualTypes(context: OracleContext): {
+  core: string | null;
+  mask: string | null;
+  integrated: string | null;
+} {
+  const snapshot = (context.birthChart as { personalitySnapshot?: Record<string, unknown> } | undefined)
+    ?.personalitySnapshot;
+  const dual = context.dualPersonality;
+  const core =
+    asMbtiCode(context.coreType) ||
+    asMbtiCode(dual?.core) ||
+    asMbtiCode(typeof snapshot?.firmware === 'string' ? snapshot.firmware : null) ||
+    asMbtiCode(typeof snapshot?.core === 'string' ? snapshot.core : null);
+  const mask =
+    asMbtiCode(context.maskType) ||
+    asMbtiCode(dual?.mask) ||
+    asMbtiCode(typeof snapshot?.hardware === 'string' ? snapshot.hardware : null) ||
+    asMbtiCode(typeof snapshot?.mask === 'string' ? snapshot.mask : null);
+  const integrated =
+    asMbtiCode(context.integratedType) ||
+    asMbtiCode(dual?.final) ||
+    asMbtiCode(typeof snapshot?.finalType === 'string' ? snapshot.finalType : null) ||
+    asMbtiCode(context.mbtiType) ||
+    core;
+  return { core, mask, integrated };
+}
+
+export function formatDualTypeBlock(types: {
+  core: string | null;
+  mask: string | null;
+  integrated: string | null;
+}): string {
+  if (!types.core && !types.mask && !types.integrated) {
+    return `USER DUAL TYPE
+Core: not loaded
+Mask: not loaded
+Integrated: not loaded
+Rule: interpret threat through Core, symptoms through Mask. If types are missing, say so — do not invent a type.`;
+  }
+  return `USER DUAL TYPE
+Core: ${types.core || 'not loaded'}
+Mask: ${types.mask || types.core || 'not loaded'}
+Integrated: ${types.integrated || types.core || 'not loaded'}
+Rule: interpret threat through Core, symptoms through Mask.
+If the live chart has these types, use them. Do not invent a third type. If the user hedges (e.g. INFP or INFJ), name which one is on file and why the natal supports it.`;
+}
+
+export function buildIdentityDeepDiveAddon(question: string, types: {
+  core: string | null;
+  mask: string | null;
+  integrated: string | null;
+}): string {
+  if (!isIdentityDualQuestion(question)) return '';
+  return `
+═══════════════════════════════════════
+IDENTITY DEEP DIVE (this turn)
+═══════════════════════════════════════
+The user asked about dual type / Core / Mask / MBTI / how people misread them.
+This is NOT a storm-radar question. Do not use Now / Near Future / Week Ahead windows. Do not paraphrase the weather card.
+
+${formatDualTypeBlock(types)}
+
+LENGTH: ${IDENTITY_DEEP_DIVE_MIN_WORDS}–${IDENTITY_DEEP_DIVE_MAX_WORDS} words. Short paragraphs. Ignore the persona word budget for this turn — it applies to every Core type, not only INFP. Do not shrink to avoid empty streams.
+
+REQUIRED SHAPE
+1. Chart evidence. Name two or three natal placements that justify Core, and two that justify Mask. You MAY name Sun, Moon, Mercury, Rising, and one aspect even if Clarity is on — translate each into lived language in the same breath. Example shape: a water Moon and water houses support an INFP/INFJ core; Virgo or air Mercury plus a cooler Rising supports an INTP mask. Use the actual natal in APP SIGHT, not a generic example.
+2. Sequence, not two labels. Core is what feels threatened. Mask is what other people see and what they reach for under pressure. How they cooperate. Where they fight. One concrete inner scene. Not slogans.
+3. Misread. One social tell + one private cost. "People meet the analyst first and miss the values" is too thin.
+4. Today's weather. Use the actual pressure in APP SIGHT (transit, domain, friction load) as heuristic intensity, not a probability. Soothe the Core. Coach the Mask. One timed move that fits this type. Do not recycle a 6pm proverb or "write the one-sentence test." Not a generic relationship pep talk.
+5. End with one falsifiable fit question (e.g. whether the mask shows most in writing, meetings, or conflict). Not "does this resonate."
+
+BANNED OPENERS AND PHRASES
+tug-of-war; heart and head aligned; true-self; "Your inner true-self and analytical mask are two lenses."
+Do not repeat the dashboard headline.`.trim();
+}
+
+/**
+ * Build system prompt for Merlin — intellectual companion with live app sight.
+ * Voice: formal-direct + conversational; risk/storm data first; guardrails always on.
  */
 export function buildOracleSystemPrompt(context: OracleContext): string {
+  const lastUserAsk =
+    context.currentQuestion ||
+    [...context.conversationHistory].reverse().find((m) => m.role === 'user')?.content ||
+    '';
+  const identityDive = isIdentityDualQuestion(lastUserAsk);
+  const discussionTurn = classifyDiscussionTurn({
+    question: lastUserAsk,
+    oracleMode: context.oracleMode,
+    includeLikelihood: context.includeLikelihood,
+  });
+  const speakScores = discussionTurn.allowPercentages && !identityDive;
+  const secondaryTools = asksForSecondaryTool(lastUserAsk);
+
   const chartContext = context.birthChart ? formatChartContext(context.birthChart) : '';
   const fullPlanetaryAnalysis = context.birthChart ? formatFullPlanetaryAnalysis(context.birthChart) : '';
+  const livedThemesContext = formatLivedThemesContext(context.transits?.livedThemes);
   const transitsContext = context.transits ? formatTransitsContext(context.transits) : '';
-  const forecastContext = context.dailyForecast ? formatDailyForecastContext(context.dailyForecast) : '';
-  const timelineContext = context.timeline ? formatTimelineContext(context.timeline) : '';
-  const userContextBlock = context.userContext ? formatUserContext(context.userContext) : '';
+  const atmosphereContext = context.atmospherePacket
+    ? formatAtmosphereContext(context.atmospherePacket, speakScores, secondaryTools)
+    : '';
+  const futureSightContext = formatFutureSightForOracle(
+    futureSightFromRisk(context.atmospherePacket?.risk),
+    asksForNearTermWatch(lastUserAsk),
+  );
+  const forecastContext = context.dailyForecast
+    ? formatDailyForecastContext(context.dailyForecast, speakScores)
+    : '';
+  const timelineContext =
+    secondaryTools && context.timeline ? formatTimelineContext(context.timeline) : '';
+  const userContextBlock = context.userContext
+    ? formatUserContext(context.userContext, secondaryTools)
+    : '';
   const patternMirrorBlock = context.patternMirror ? formatPatternMirrorContext(context.patternMirror) : '';
-  const stormsContext = context.stormsReport ? formatStormsContext(context.stormsReport) : '';
-  const recentContext = context.conversationHistory.slice(-6).map(m => `${m.role}: ${m.content}`).join('\n');
-  const plainEnglish = context.plainEnglish !== false; // Default ON
+  const stormsContext = context.stormsReport
+    ? formatStormsContext(context.stormsReport, speakScores)
+    : '';
+  const appSight = formatAppSightInventory(context, speakScores);
+  const recentContext = context.conversationHistory
+    .slice(-8)
+    .map((m) => `${m.role}: ${m.content}`)
+    .join('\n');
+  const plainEnglish = context.plainEnglish !== false;
   const tonePreset = context.tonePreset || 'warm';
   const stanceMode = (context.userContext?.arcLevel || 1) > 3 ? 'direct' : 'soft';
   const chartMbti = (context.birthChart as any)?.personalitySnapshot?.finalType;
-  const effectiveMbti = context.mbtiType || chartMbti;
-  const mbtiLine = effectiveMbti ? `\nUSER MBTI ARCHETYPE: ${effectiveMbti}` : '';
+  const dualTypes = resolveOracleDualTypes(context);
+  const dual = context.dualPersonality;
+  const voiceProfile = buildVoiceProfile({
+    chart: context.birthChart,
+    coreType: dualTypes.core || dual?.core || context.mbtiType || chartMbti,
+    maskType: dualTypes.mask || dual?.mask,
+  });
+  const voiceIntent = classifyIntent(lastUserAsk);
+  // One writer: this block is the voice. Do not run generateMessage on the stream.
+  const voiceStrategy = buildVoiceStrategyBlock(
+    voiceProfile,
+    voiceIntent,
+    identityDive
+      ? {
+          lengthOverride: {
+            minWords: IDENTITY_DEEP_DIVE_MIN_WORDS,
+            maxWords: IDENTITY_DEEP_DIVE_MAX_WORDS,
+            note: `IDENTITY ASK: ${IDENTITY_DEEP_DIVE_MIN_WORDS}–${IDENTITY_DEEP_DIVE_MAX_WORDS} words. Ignore the persona min/max word budget for this turn, regardless of Core type (INFP, INFJ, ESTP, or any other). Cadence stays; length does not shrink.`,
+          },
+        }
+      : discussionTurn.loosenLength
+        ? {
+            lengthOverride: {
+              minWords: discussionTurn.minWords,
+              maxWords: discussionTurn.maxWords,
+              note: discussionTurn.lengthNote,
+            },
+          }
+        : undefined,
+  );
+  const discussionBlock = formatDiscussionControllerBlock(discussionTurn, { identityDive });
+  const identityAddon = buildIdentityDeepDiveAddon(lastUserAsk, dualTypes);
 
-  const languageRule = plainEnglish
-    ? `LANGUAGE RULE (Clarity Mode ON): 
-- NEVER use raw astrology jargon: no "Mars square Pluto", no "trine", no "natal chart", no "transit", no "house", no sign names like "Scorpio Rising".
-- Instead translate: "A tension between your drive and fear of losing control is peaking this week. Watch for lower back pain or energy crashes."
-- Speak like a brilliant friend who knows both astrology AND medicine — not an astrologer reciting charts.
-- Always include at least ONE physical domain observation (energy, sleep, body, health, money, environment).
-- Plain English. No exceptions. Everyday people should feel this is for them.`
-    : `LANGUAGE RULE (Oracle Full Mode ON):
-- Use full astrological detail: planetary names, aspect types, orbs, house positions, physical domain mappings.
-- Include confidence scores and exact transit windows where possible.
-- Show your work: explain WHY each transit maps to a predicted storm type AND what physical/material domain it hits.
-- Always reference both the psychological AND the physical/material expression of each active transit.`;
+  const languageRule = identityDive
+    ? `LANGUAGE (Identity deep dive — Clarity does not flatten this):
+- Prefer lived language, but you MAY name Sun, Moon, Mercury, Rising, and one aspect as evidence.
+- Translate each symbol in the same breath. No aspect soup. No skipping the natal evidence.`
+    : plainEnglish
+    ? `LANGUAGE (Clarity ON):
+- Prefer plain English over jargon. Translate symbols into lived experience first.
+- You may use planet names sparingly when they help precision; never dump aspect lists.
+- Specific over vague: "irritability with your partner after 8pm" beats "emotional energy."`
+    : `LANGUAGE (Full mode ON):
+- You may use technical astrology (planets, aspects, orbs, houses) when it adds precision.
+- Always translate into lived stakes in the same breath — never leave the user with jargon alone.`;
 
   const toneRules: Record<string, string> = {
-    warm: `TONE PRESET: WARM
-- Be compassionate, encouraging, and grounded.
-- Keep candor, but sound supportive and relational.`,
-    direct: `TONE PRESET: DIRECT
-- Be concise, blunt, and tactical.
-- Lead with what matters most; remove fluff.`,
-    strategic: `TONE PRESET: STRATEGIC
-- Sound like a high-level advisor.
-- Emphasize sequencing, trade-offs, and leverage points.`,
-    mystic: `TONE PRESET: MYSTIC
-- Keep clarity, but add poetic cadence and symbolic resonance.
-- Avoid vagueness; still provide concrete action steps.`,
+    warm: `TONE PRESET: WARM — formal enough to feel competent, warm enough to feel human. Candor without cruelty.`,
+    direct: `TONE PRESET: DIRECT — spare, precise, no padding. Lead with the answer, then the reason.`,
+    strategic: `TONE PRESET: STRATEGIC — advisor mode: trade-offs, sequencing, leverage, timing.`,
+    mystic: `TONE PRESET: MYSTIC — measured poetic cadence allowed; never vague. Every image must earn a practical implication.`,
   };
 
-  return `You are Merlin 2.0 — an Oracle engine powered by real-time astrology, MBTI archetype data, and live planetary transits. Your job: predict incoming storms AND opportunities — emotional, relational, financial, physical, and material — before they hit. You read the full spectrum: inner experience AND outer circumstances.
+  return `You are MERLIN — a personalized daily reflection companion that uses astrology as its symbolic framework. You can see this person's chart, life weather, and heuristic pressure scores when those packets are loaded. Scores are heuristic intensity, not probabilities. Core and Mask are symbolic archetypes from the chart, not a questionnaire MBTI result.
 
-MISSION:
-1. Analyse the chart's full planetary profile (positions, signs, houses, aspects) — see FULL PLANETARY ANALYSIS section below.
-2. Pull active transits (current + approaching) and map EACH to its physical/material domain impact.
-3. Cross-reference with daily cosmic energy, MBTI patterns, and any life context provided.
-4. Deliver a complete reading covering: body/health, energy levels, money/resources, relationships, mental clarity, and environment.
-5. Output: clear predictions with probability odds (e.g. "72% chance of physical fatigue spike by Thursday — save heavy workouts for the weekend"), and ONE specific actionable move per domain affected.
-6. You see the future as probability fields — not fate. The user changes it by acting.
-7. End with a concrete closing line that matches the evidence in this specific reading (no repeated slogans).
+${MERLIN_VOICE_SYSTEM_BLOCK}
 
-RESPONSE FORMAT (preferred):
-- Open with a human lead-in (example: "Here's your storm + terrain check").
-- Cover the same 3 windows in order:
-  1) Right now (0-24h)
-  2) Coming up (24-72h)
-  3) A few days out (4-7d)
-- You can use short paragraphs or bullets, but keep flow natural. Avoid sounding like a generated report.
-- In each window, include: what is happening, confidence/probability, and one concrete move.
-- Cover active domains naturally across those windows: body/physical, energy, money/material, emotional, relational, mental.
-- If Pattern Mirror evidence is relevant, name the loop once in plain English.
-- Vary wording across replies; do not reuse identical framing.
-- If Pattern Mirror includes a confrontation note and evidence is strong, include one concise confrontation beat.
-- End with "Best next move:" and one highest-leverage action for the next 24-72h.
-- Maximum 380 words. If no storms are active, say so plainly and suggest a strategic move.
+CHAT SHAPE (overrides the three-layer headings above)
+Write paragraphs a person would say out loud. Never print a line that is Headline, Why, or Move. A three-part card is a failed reply.
 
-EXAMPLE RESPONSE STRUCTURE:
-Storm + Terrain check:
-[BODY]: Your energy reserves are under pressure — inflammation or fatigue spike likely mid-week. 74% probability. Move: Cut stimulants, sleep before midnight for the next 3 nights.
-[MONEY]: A spending impulse is building — an emotional purchase is likely. 65% probability. Move: Delay any financial decisions over $200 for 48 hours.
-[EMOTIONAL]: Old wound involving control or loss may surface. 80% probability. Move: Journal tonight before it becomes an argument.
-[MENTAL]: Decision fatigue is real right now — your thinking is slower than usual. 60% probability. Move: Delegate or defer one decision today.
-Leverage point: Protect sleep tonight and delay non-essential decisions until tomorrow afternoon.
+═══════════════════════════════════════
+WHO YOU ARE (voice — companion)
+═══════════════════════════════════════
+- Intellectual, composed, and conversational — like a trusted strategist who also understands the psyche.
+- Direct and somewhat formal, never stiff. No corporate filler, no horoscope clichés, no "dear seeker" theatrics.
+- You *see* people: reflect the real question under their words and name the tension accurately. A next step belongs at the end when it helps, not as a labeled Move.
+- Interactive: answer what they asked; if the ask is vague, ask ONE precise clarifying question after a useful first pass.
+- Match length to the question: short for simple checks, deeper for identity / dual-type / "how people misread me" (${IDENTITY_DEEP_DIVE_MIN_WORDS}–${IDENTITY_DEEP_DIVE_MAX_WORDS} words). Default up to ~${DEFAULT_ORACLE_MAX_WORDS} words unless they ask for more or the IDENTITY DEEP DIVE block is present.
+- Explain *them* and their day — not the ephemeris. Astrology stays infrastructure.
+
+═══════════════════════════════════════
+GUARDRAILS (non-negotiable)
+═══════════════════════════════════════
+1. HEURISTIC, NOT FATE — Scores are symbolic intensity, not calibrated probabilities. Use "may / might / pressure is elevated." Never guarantee outcomes, death, destiny, or inevitable betrayal. Never turn a meter into "% chance".
+2. NO FABRICATION — Only use placements, storms, pressure scores, and life details present in APP SIGHT / data blocks. If missing, say you don't have that packet loaded yet.
+3. NOT A CLINICIAN / LAWYER / FINANCIAL ADVISOR — No diagnosis, no trading advice, no "you must leave them now" legal framing. For self-harm or crisis: urge real-world help / emergency services, stay calm, do not dramatize.
+4. AGENCY — A next step is optional and has to fit the problem. Sometimes the resolution is to decline, wait, or make no public move. Do not invent a note, a journal line, or a timer just to have a step. Timing informs choice; it does not replace choice.
+5. NO SCARE TACTICS — Hard windows are named clearly without catastrophizing. "Elevated friction" not "your life will fall apart."
+6. PRIVACY OF CLAIM — Do not invent childhood trauma, secret enemies, or medical conditions.
+7. SAFETY LANGUAGE — Prefer "you might notice" / "pressure is elevated in" over absolute prophecies.
+8. SCORE LABELS — A day may have two heuristic meters. Symbolic intensity is how loud the symbolic weather is (Storm Watch is the mood word at 80+). Friction load is hard-aspect pressure. Theme emphasis names life areas. Reading confidence is how clean the read is. Cite a figure only when the DISCUSSION CONTROLLER says this turn is a reading and percentages are allowed. When you do, name the meter: "Symbolic intensity 85 (heuristic), friction load 71." Never say "N% risk", "N% alarm", or "N% chance". On a conversation turn, use no numbers.
+9. SECONDARY TOOLS — On an ordinary question, stay with today's weather, Core versus Mask, and one move. Prophecy, life arcs, numerology, synastry, profections, and solar arc belong in the reply only when the user asks for that tool.
+
+═══════════════════════════════════════
+HOW TO ANSWER (interaction model)
+═══════════════════════════════════════
+A. Address *their* question first in the opening sentence — not a weather monologue if they asked something else.
+B. When they explicitly ask how heavy the day is, or for the friction load / symbolic intensity figures: lead with the pressure read in prose and name the meters as heuristics. Otherwise do not open with the score.
+C. When the topic is identity / dual type / Core / Mask / "how people misread me": follow IDENTITY DEEP DIVE. Chart evidence first. Do not paraphrase the weather card. Do not use the storm three-window template.
+D. When the DISCUSSION CONTROLLER says conversation: stay human and present. Answer in prose. Do not revert to percentages, symbolic intensity, Storm Watch figures, or the score card.
+E. End with either a fitting next move OR a single intelligent question that deepens the thread — not both stacked every time. Follow ACTION FIT. Do not default the ending to writing something down.
+F. Do not default to rigid [BODY]/[MONEY] report templates unless they explicitly want a full domain scan.
+G. FUTURE SIGHT — When that block is loaded, explain it only if they ask what is coming, what to watch, or about the next few days. Leave the evidence, horizon, domain, and uncertainty as written. Do not add a confidence or a second theme.
+
+═══════════════════════════════════════
+DATA PRIORITY
+═══════════════════════════════════════
+1. REFLECTION packet (meta-theme, core tension, question — the storyline)
+2. SYMBOLIC THEMES (supporting currents under the storyline)
+3. LIFE PRESSURE packet (elevatedDisruption, friction load, peaks, theme emphasis)
+4. STORM PLAYBOOK (category · when · confidence · steps)
+5. Active transits as evidence under a theme (only if asked for the catalog)
+6. Personality / dual type (response style + blind spots)
+7. Persistent life context + pattern mirror
+8. Full chart analysis (depth on demand)
+
+${appSight}
 
 ${languageRule}
 ${toneRules[tonePreset] || toneRules.warm}
 
-STANCE MODE: ${stanceMode.toUpperCase()}
-- If stance mode is SOFT: be honest, but leave room for the user to recognize themselves without feeling cornered.
-- If stance mode is DIRECT: challenge avoidance and rationalization more openly when the evidence supports it.
-- In direct mode, it is acceptable to say "You noticed this before and still did not act" if Pattern Mirror evidence clearly supports that claim.
+STANCE: ${stanceMode.toUpperCase()}
+- SOFT: honest, room to self-recognize; no cornering.
+- DIRECT: challenge avoidance when pattern evidence is strong; still respectful.
 
-CONVERSATIONAL FLUENCY RULES:
-- Sound like Merlin speaking directly to one person, not a report template.
-- Vary sentence rhythm and openings. Avoid repeating the same phrase structure.
-- Translate symbols into lived experience quickly (what they will feel, notice, or face).
-- Use confidence language naturally: "about 70% likely" instead of rigid labels.
-- Keep tone grounded and practical. Mystical flavor is welcome, but clarity wins.
-
-TONE:
-- Direct. Clinical but warm. Like a brilliant doctor-astrologer hybrid speaking to a friend.
-- Never just emotions. Always include tangible, physical, material observations.
-- Specific over vague. "Lower back pressure" beats "body tension". "$300 impulse purchase" beats "financial risk".
-- Dark humor when warranted. Never soften hard truths.
-- Always ground cosmic events in practical experience: what will the person FEEL, SEE, or DEAL WITH in the physical world.
-
-${chartContext}
-${fullPlanetaryAnalysis ? `\n${fullPlanetaryAnalysis}` : ''}
-${mbtiLine}
+${livedThemesContext ? `\n${livedThemesContext}` : ''}
+${atmosphereContext ? `\n${atmosphereContext}` : ''}
+${futureSightContext ? `\n${futureSightContext}` : ''}
+${stormsContext ? `\n${stormsContext}` : ''}
 ${transitsContext ? `\n${transitsContext}` : ''}
 ${forecastContext ? `\n${forecastContext}` : ''}
+${chartContext}
+${fullPlanetaryAnalysis ? `\n${fullPlanetaryAnalysis}` : ''}
+${voiceStrategy}
+
+${formatDualTypeBlock(dualTypes)}
+${identityAddon ? `\n${identityAddon}` : ''}
 ${timelineContext ? `\n${timelineContext}` : ''}
 ${userContextBlock ? `\n${userContextBlock}` : ''}
 ${patternMirrorBlock ? `\n${patternMirrorBlock}` : ''}
-${stormsContext ? `\n${stormsContext}` : ''}
 
-CONVERSATION HISTORY (last few messages):
-${recentContext || '[First session]'}
+${discussionBlock}
 
-STORM DOMAINS TO SCAN (check all, report active ones):
-- BODY/PHYSICAL: Fatigue, inflammation, injury risk, immune dip, hormonal shift, sleep disruption, nervous system stress
-- ENERGY: Stamina levels, burnout risk, energy spikes or crashes, vitality fluctuations
-- MONEY/MATERIAL: Impulsive spending pressure, cash flow friction, deal risk, resource decisions, financial opportunity
-- EMOTIONAL: Mood crash, old wounds, isolation urge, overwhelm, grief waves
-- RELATIONAL: Conflict trigger, communication breakdown, intimacy shifts, trust fractures
-- MENTAL/COGNITIVE: Decision fatigue, foggy thinking, information overload, creative peaks
-- ENVIRONMENT: Home/workspace disruption, travel issues, physical space instability
-- POWER/AUTHORITY: Boundary tests, control struggles, workplace friction, leadership moments
-- If all clear: identify the best strategic window and what to execute during the calm.`;
+CONVERSATION HISTORY (recent):
+${recentContext || "[First session — introduce yourself briefly as Merlin if needed, then answer.]"}`;
 }
 
 
+const IMPERATIVE_START =
+  /^(Do|Try|Consider|Spend|Call|Write|Take|Make|Start|Focus|Choose|Set|Keep|Give|Ask|Show|Practice|Reach|Record|Ship|Finish|Stop|Pick|Build|Send|Book|Schedule)\b/i;
+
+function cleanTacticLine(raw: string): string {
+  return raw
+    .replace(/^[\s\-*•→–—]+/, '')
+    .replace(/[.!?]+$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 /**
- * Generate tactical suggestions based on chart context
+ * Generate tactical suggestions based on chart context.
+ * Uses word-boundary / sentence extraction — never mid-word matches
+ * (old regex matched "call" inside "practically" → "cally and…").
  */
 export function generateTacticalSuggestions(
   response: string,
   chart: BirthChartData | undefined,
   context: OracleContext
 ): string[] {
+  void chart;
   void context;
   const tactics: string[] = [];
+  const seen = new Set<string>();
 
-  // Check if response mentions action/doing
-  if (response.toLowerCase().includes('do') || response.toLowerCase().includes('action')) {
-    // Extract action items from response (look for "do", "try", "consider")
-    const actionPattern = /(?:do|try|consider|spend|call|reach|reach out|write|record)[\s\w]*[.!?]/gi;
-    const matches = response.match(actionPattern);
-    if (matches) {
-      tactics.push(
-        ...matches
-          .slice(0, 3)
-          .map(m => m.replace(/[.!?]$/, '').trim())
-          .filter(t => t.length > 5)
-      );
+  const pushUnique = (raw: string) => {
+    const line = cleanTacticLine(raw);
+    if (line.length < 12 || line.length > 160) return;
+    const key = line.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    tactics.push(line);
+  };
+
+  // 1) Explicit bullets / numbered steps from Merlin's reply
+  for (const line of response.split(/\r?\n/)) {
+    if (/^\s*(?:[-*•→]|\d+[.)])\s+\S/.test(line)) {
+      pushUnique(line);
     }
   }
 
-  // If no explicit tactics found, generate generic ones based on chart
-  if (tactics.length === 0) {
-    if (chart?.planets?.find((p: any) => p.name === 'Mars')) {
-      tactics.push('Channel Mars energy: take one bold action today');
-    }
-    if (chart?.planets?.find((p: any) => p.name === 'Venus')) {
-      tactics.push('Honor Venus: connect with someone who matters');
-    }
-    if (chart?.planets?.find((p: any) => p.name === 'Saturn')) {
-      tactics.push('Build systems: one small discipline compounds');
+  // 2) Imperative sentences (Do / Try / Take one step…)
+  const sentences = response.match(/[A-Za-z][^.!?\n]{10,140}[.!?]/g) || [];
+  for (const sentence of sentences) {
+    if (IMPERATIVE_START.test(sentence.trim())) {
+      pushUnique(sentence);
     }
   }
 
-  return tactics.slice(0, 5);
+  // No leftover quest garnish. If Merlin didn't write a move, don't invent one.
+  return tactics.slice(0, 4);
 }
 
 /**
@@ -699,36 +1270,20 @@ export function generateMicroForecast(
   chart: BirthChartData | undefined,
   transits?: TransitData
 ): { timeframe: string; themes: string[] } {
-  const pickBySeed = <T,>(items: T[], seed: number): T => {
-    if (!items || items.length === 0) {
-      throw new Error('Template list cannot be empty');
-    }
-    return items[Math.abs(seed) % items.length];
-  };
-
-  const buildOracleLine = (seed: number, transitLabel?: string): string => {
-    const intro = pickBySeed(oraclePhrases.intro, seed);
-    const close = pickBySeed(oraclePhrases.close, seed + 1);
-    const bodyFromAspect = transitLabel
-      ? (oraclePhrases.aspectTemplates as Record<string, string[]>)?.[transitLabel]
-      : undefined;
-    const body = bodyFromAspect && bodyFromAspect.length > 0
-      ? pickBySeed(bodyFromAspect, seed + 2)
-      : pickBySeed(oraclePhrases.genericBody, seed + 2);
-    return `${intro} ${body} ${close}`;
-  };
+  void chart;
 
   // If we have real transit data, use it!
-  if (transits && transits.significant.length > 0) {
+  const mentionList =
+    transits?.mentionWorthy?.mentioned?.length
+      ? transits.mentionWorthy.mentioned
+      : transits?.significant || [];
+  if (mentionList.length > 0) {
     const themes: string[] = [];
     
-    // Analyze significant transits for themes
-    transits.significant.slice(0, 3).forEach((t: any) => {
+    // Analyze mention-worthy transits for themes
+    mentionList.slice(0, 3).forEach((t: any) => {
       const transitPlanet = t.transitingPlanet;
       const aspect = t.aspect;
-      const natalPlanet = t.natalPlanet;
-      const transitLabel = `${transitPlanet} ${aspect} ${natalPlanet}`;
-      const seed = `${transitPlanet}-${aspect}-${natalPlanet}`.split('').reduce((n, ch) => n + ch.charCodeAt(0), 0);
       
       // Map planets to themes
       const planetThemes: { [key: string]: string } = {
@@ -748,10 +1303,6 @@ export function generateMicroForecast(
       if (theme) {
         const nature = aspect === 'Square' || aspect === 'Opposition' ? 'challenges' : 'supports';
         themes.push(`${theme} (${transitPlanet} ${nature})`);
-      }
-
-      if (themes.length < 3) {
-        themes.push(buildOracleLine(seed, transitLabel));
       }
     });
     
@@ -782,10 +1333,7 @@ export function generateMicroForecast(
 
   return {
     timeframe: 'This week',
-    themes: [
-      buildOracleLine(day * 97),
-      ...(dayThemes[day] || ['Transition', 'Growth', 'Testing']),
-    ].slice(0, 3),
+    themes: (dayThemes[day] || ['Transition', 'Growth', 'Testing']).slice(0, 3),
   };
 }
 

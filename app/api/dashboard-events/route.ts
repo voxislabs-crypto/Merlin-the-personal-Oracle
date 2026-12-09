@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { auth, clerkClient } from '@clerk/nextjs/server';
 import { logInteractionEvent } from '@/lib/pattern-mirror';
 import { prisma } from '@/lib/prisma';
+import { isPrismaStoreUnavailableError } from '@/lib/prisma-errors';
 
 interface DashboardEventRequest {
   userId?: string;
@@ -104,6 +105,20 @@ export async function GET(request: Request) {
       },
     });
   } catch (error) {
+    if (isPrismaStoreUnavailableError(error)) {
+      return NextResponse.json({
+        success: true,
+        data: {
+          windowDays: 0,
+          totalEvents: 0,
+          uniqueUsers: 0,
+          countsByEvent: {},
+          funnel: { firstChart: 0, firstAsk: 0, onboardingComplete: 0, dailyCheckins: 0 },
+          recentEvents: [],
+          persistence: false,
+        },
+      });
+    }
     const message = error instanceof Error ? error.message : 'Unknown error';
     return NextResponse.json({ success: false, error: message }, { status: 500 });
   }
@@ -128,20 +143,27 @@ export async function POST(request: Request) {
       return NextResponse.json({ success: false, error: 'Missing eventName' }, { status: 400 });
     }
 
-    await logInteractionEvent({
-      userId: targetUserId,
-      type: 'dashboard_event',
-      content: eventName,
-      metadata: {
-        source: 'dashboard',
-        eventName,
-        detail: detail || {},
-      },
-    });
+    try {
+      await logInteractionEvent({
+        userId: targetUserId,
+        type: 'dashboard_event',
+        content: eventName,
+        metadata: {
+          source: 'dashboard',
+          eventName,
+          detail: detail || {},
+        },
+      });
+    } catch (logError) {
+      // Analytics only — never 500 the dashboard for telemetry.
+      console.warn('[DashboardEvents] Log skipped:', logError);
+      return NextResponse.json({ success: true, persistence: false });
+    }
 
     return NextResponse.json({ success: true });
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Unknown error';
-    return NextResponse.json({ success: false, error: message }, { status: 500 });
+    // Analytics only — never block the product UI.
+    console.warn('[DashboardEvents] POST soft-failed:', error);
+    return NextResponse.json({ success: true, persistence: false });
   }
 }

@@ -3,11 +3,12 @@
  * Computes TWO Myers-Briggs types from astrological birth chart:
  * 1. Hardware Mascot (mask) - Based on Rising + Sun + Mars + 1st/10th house
  * 2. Firmware Inner Core (real self) - Based on Moon + 12th house + Neptune/Pluto
- *
+ * 
  * Based on astrological-psychological correlations and empirical patterns
  */
 
 import type { BirthChartData, PlanetPosition } from "@/types/astrology";
+import { isMbtiDebugEnabled } from '@/lib/debug';
 
 export interface MBTIBreakdown {
   e_i: string;
@@ -29,8 +30,13 @@ export interface MBTILayerResult {
   layer: 'hardware' | 'firmware';
 }
 
+export type MbtiFusionOptions = {
+  /** When true, natal retrogrades nudge Core (firmware) toward inner process. Mask is unchanged. */
+  retrogradeOverlay?: boolean;
+};
+
 export interface MBTIDetails {
-  type: string; // Final type = firmware (inner core); hardware is the mask
+  type: string; // Core type (firmware)
   confidence: number;
   breakdown: {
     e_i: string;
@@ -90,12 +96,19 @@ function getMode(
   return modes[sign?.toLowerCase()];
 }
 
+export function resolveNatalPlanets(chart?: BirthChartData | null): PlanetPosition[] {
+  if (!chart) return [];
+  if (chart.positions?.length) return chart.positions;
+  if (chart.planets?.length) return chart.planets;
+  return [];
+}
+
 // Helper: Find planet by name
 function findPlanet(
-  positions: PlanetPosition[],
+  positions: PlanetPosition[] | undefined,
   name: string
 ): PlanetPosition | undefined {
-  return positions.find(
+  return positions?.find(
     (p) => p.name.toLowerCase() === name.toLowerCase()
   );
 }
@@ -108,14 +121,14 @@ function hasAspect(
   chart: BirthChartData
 ): boolean {
   if (!chart.aspects) return false;
-
+  
   return chart.aspects.some((aspect) => {
     const isTarget =
       (aspect.planet1.name.toLowerCase() === planet.name.toLowerCase() &&
         aspect.planet2.name.toLowerCase() === targetName.toLowerCase()) ||
       (aspect.planet2.name.toLowerCase() === planet.name.toLowerCase() &&
         aspect.planet1.name.toLowerCase() === targetName.toLowerCase());
-
+    
     return isTarget && aspectTypes.includes(aspect.type.toLowerCase());
   });
 }
@@ -123,10 +136,64 @@ function hasAspect(
 /**
  * Compute MBTI type from birth chart data - SINGLE LAYER (kept for backwards compatibility)
  */
-export function computeMBTI(chart: BirthChartData): MBTIDetails {
-  // Use new dual-layer engine and return firmware as primary
-  const dualResult = computeMBTIDual(chart);
+function isNatalRetrograde(planet?: PlanetPosition): boolean {
+  if (!planet) return false;
+  if (typeof planet.retrograde === 'boolean') return planet.retrograde;
+  if (typeof planet.speed === 'number' && Number.isFinite(planet.speed)) return planet.speed < 0;
+  return false;
+}
 
+type RetrogradeBoost = { nBoost: number; iBoost: number; fBoost: number; pBoost: number };
+
+function emptyBoost(): RetrogradeBoost {
+  return { nBoost: 0, iBoost: 0, fBoost: 0, pBoost: 0 };
+}
+
+function retrogradeBoostFor(planet?: PlanetPosition): RetrogradeBoost {
+  if (!isNatalRetrograde(planet)) return emptyBoost();
+  const name = (planet?.name || '').toLowerCase();
+  // Mean/true node is always retrograde — skip so the overlay isn't on for every chart.
+  if (name.includes('node')) return emptyBoost();
+  if (name === 'mercury' || name === 'venus') {
+    return { nBoost: 0.3, iBoost: 0.1, fBoost: 0.2, pBoost: 0.4 };
+  }
+  if (name === 'mars') {
+    return { nBoost: 0, iBoost: 0.3, fBoost: 0, pBoost: 0.25 };
+  }
+  if (name === 'neptune' || name === 'pluto' || name === 'uranus') {
+    return { nBoost: 0.4, iBoost: 0.1, fBoost: 0.2, pBoost: 0.35 };
+  }
+  if (name === 'jupiter') {
+    return { nBoost: 0.15, iBoost: 0.05, fBoost: 0, pBoost: 0.15 };
+  }
+  if (name === 'saturn') {
+    return { nBoost: 0, iBoost: 0.15, fBoost: 0, pBoost: 0 };
+  }
+  return emptyBoost();
+}
+
+function sumRetrogradeBoosts(planets: Array<PlanetPosition | undefined>): RetrogradeBoost {
+  return planets.reduce<RetrogradeBoost>((acc, planet) => {
+    const next = retrogradeBoostFor(planet);
+    return {
+      nBoost: acc.nBoost + next.nBoost,
+      iBoost: acc.iBoost + next.iBoost,
+      fBoost: acc.fBoost + next.fBoost,
+      pBoost: acc.pBoost + next.pBoost,
+    };
+  }, emptyBoost());
+}
+
+export function listNatalRetrogrades(positions: PlanetPosition[] = []): string[] {
+  return positions
+    .filter((planet) => isNatalRetrograde(planet) && !planet.name.toLowerCase().includes('node'))
+    .map((planet) => planet.name);
+}
+
+export function computeMBTI(chart: BirthChartData, options?: MbtiFusionOptions): MBTIDetails {
+  // Use new dual-layer engine and return firmware as primary
+  const dualResult = computeMBTIDual(chart, options);
+  
   return {
     type: dualResult.firmware.type,
     confidence: dualResult.firmware.confidence,
@@ -146,17 +213,16 @@ export function computeMBTI(chart: BirthChartData): MBTIDetails {
  * Compute DUAL MBTI layers from birth chart data
  * Returns: { hardware: Mascot, firmware: InnerCore }
  * This is the preferred function for new implementations
- *
- * Final type = firmware.type. No override. Hardware is the mask; firmware is the core.
  */
-export function computeMBTIDual(chart: BirthChartData): {
+export function computeMBTIDual(chart: BirthChartData, options?: MbtiFusionOptions): {
   hardware: MBTILayerResult;
   firmware: MBTILayerResult;
-  type: string; // Final type = firmware (inner core)
+  type: string; // Core type (firmware) — same as Self → You
   confidence: number;
 } {
-  const { positions, houses, ascendant, mc } = chart;
-
+  const positions = resolveNatalPlanets(chart);
+  const { houses, ascendant, mc } = chart;
+  
   // Find key planets
   const sun = findPlanet(positions, "Sun");
   const moon = findPlanet(positions, "Moon");
@@ -209,22 +275,35 @@ export function computeMBTIDual(chart: BirthChartData): {
     northNode,
     positions,
     chart,
+    retrogradeOverlay: Boolean(options?.retrogradeOverlay),
   });
 
-  // No override. Firmware (inner core) is the final type; hardware is the mask.
-  // Both layers are returned so the UI can show Core vs Mask without one
-  // privileged type hijacking the result.
-  console.log('=== MBTI Dual Layer Debug ===');
-  console.log('Hardware (Mascot):', hardware.type, `(${hardware.confidence}%)`);
-  console.log('Firmware (InnerCore):', firmware.type, `(${firmware.confidence}%)`);
-  console.log('Final type (firmware):', firmware.type);
-  console.log('=============================');
+  // Core type is firmware as scored — do not overwrite other types with INFJ.
+  if (isMbtiDebugEnabled()) {
+    console.log('=== MBTI Dual Layer Debug ===');
+    console.log('Hardware (Mascot):', hardware.type, `(${hardware.confidence}%)`);
+    console.log('Firmware (InnerCore):', firmware.type, `(${firmware.confidence}%)`);
+    console.log('=============================');
+  }
 
   return {
     hardware,
     firmware,
     type: firmware.type,
     confidence: firmware.confidence,
+  };
+}
+
+export type MbtiDualResult = ReturnType<typeof computeMBTIDual>;
+
+/** Score overlay-off and overlay-on Core from the same natal so the Rx toggle can name both. */
+export function computeMBTIDualReads(chart: BirthChartData): {
+  base: MbtiDualResult;
+  rx: MbtiDualResult;
+} {
+  return {
+    base: computeMBTIDual(chart, { retrogradeOverlay: false }),
+    rx: computeMBTIDual(chart, { retrogradeOverlay: true }),
   };
 }
 
@@ -268,159 +347,152 @@ function computeHardwareLayer(params: {
   const judgingReasons: string[] = [];
 
   // === E/I: Extraversion vs Introversion ===
-  // HEAVY weight on Ascendant + Mars element
+  // Mask layer: Rising sign is the primary first-impression driver.
   let eScore = 0;
 
-  // Rising in Fire/Air = STRONGEST extroversion indicator
   const ascElement = getElement(ascendant.sign);
-  if (ascElement === "fire") {
-    eScore += 1.5; // Fire rising = very extroverted
-    extraversionReasons.push(`${ascendant.sign} Ascendant (fire - outgoing)`);
-  } else if (ascElement === "air") {
-    eScore += 1.2; // Air rising = socially oriented
-    extraversionReasons.push(`${ascendant.sign} Ascendant (air - communicative)`);
-  } else if (ascElement === "water" || ascElement === "earth") {
-    eScore -= 0.5; // Water/Earth rising = introverted
-    extraversionReasons.push(`${ascendant.sign} Ascendant (reserved)`);
+  if (ascElement === "fire" || ascElement === "air") {
+    eScore += 1;
+    extraversionReasons.push(`${ascendant.sign} Ascendant (outgoing mask)`);
+  } else {
+    eScore -= 1;
+    extraversionReasons.push(`${ascendant.sign} Ascendant (reserved mask)`);
   }
 
-  // Mars in Fire/Air = action-oriented, confrontational (masks introversion)
-  if (mars) {
+  // Only angular self-projection planets in the 1st house adjust the rising baseline.
+  const firstHouseProjectors = positions.filter(
+    (p) =>
+      p.house === 1 &&
+      ["Sun", "Mars", "Jupiter", "Venus"].includes(p.name)
+  );
+  if (firstHouseProjectors.length > 0) {
+    eScore += firstHouseProjectors.length * 0.35;
+    extraversionReasons.push(
+      `${firstHouseProjectors.map((p) => p.name).join(", ")} in 1st house (visible projection)`
+    );
+  }
+
+  // Mars on an angle can add assertive energy to the mask, but not from cadent houses.
+  if (mars && (mars.house === 1 || mars.house === 10)) {
     const marsElement = getElement(mars.sign);
     if (marsElement === "fire") {
-      eScore += 1.0; // Mars in fire = assertive, extroverted action
-      extraversionReasons.push(`Mars in ${mars.sign} (fire - direct action)`);
+      eScore += 0.4;
+      extraversionReasons.push(`Mars in ${mars.sign} on angle (assertive mask)`);
     } else if (marsElement === "air") {
-      eScore += 0.7; // Mars in air = verbal, debating
-      extraversionReasons.push(`Mars in ${mars.sign} (air - verbal)`);
+      eScore += 0.3;
+      extraversionReasons.push(`Mars in ${mars.sign} on angle (verbal mask)`);
     }
   }
 
-  // 1st house planets = strong self-projection (mask focus)
-  const firstHouseCount = positions.filter((p) => p.house === 1).length;
-  if (firstHouseCount >= 2) {
-    eScore += 0.6;
-    extraversionReasons.push(`${firstHouseCount} planets in 1st house (mask)`);
-  }
-
-  // Sun in Fire = extroverted ego
-  if (sun) {
-    const sunElement = getElement(sun.sign);
-    if (sunElement === "fire") {
-      eScore += 0.5;
-      extraversionReasons.push(`Sun in ${sun.sign} (fire)`);
-    }
-  }
-
-  const hardwareE_I = eScore > 0.5 ? "E" : "I";
+  const hardwareE_I = eScore > 0 ? "E" : "I";
 
   // === S/N: Sensing vs Intuition (Hardware) ===
-  // For the mask, S/N is moderate - focus on present moment vs future ideas
+  // Mask communication style: Mercury leads; Mars fire tilts sensing.
   let nScore = 0;
 
-  // Mercury in Air/Fire + 9th/11th house = communicative intuition
+  if (mars) {
+    const marsElement = getElement(mars.sign);
+    if (marsElement === "fire" || marsElement === "earth") {
+      nScore -= 0.35;
+      intuitionReasons.push(`Mars in ${mars.sign} (concrete/action mask)`);
+    } else if (marsElement === "air") {
+      nScore += 0.25;
+      intuitionReasons.push(`Mars in ${mars.sign} (conceptual mask)`);
+    }
+  }
+
   if (mercury) {
     const mercuryElement = getElement(mercury.sign);
     if (mercuryElement === "air") {
       nScore += 0.8;
-      intuitionReasons.push(
-        `Mercury in ${mercury.sign} (air - conceptual communication)`
-      );
+      intuitionReasons.push(`Mercury in ${mercury.sign} (abstract communicator)`);
     } else if (mercuryElement === "fire") {
-      nScore += 0.5;
-      intuitionReasons.push(`Mercury in ${mercury.sign} (fire - bold ideas)`);
+      nScore += 0.45;
+      intuitionReasons.push(`Mercury in ${mercury.sign} (idea-forward communicator)`);
+    } else if (mercuryElement === "earth") {
+      nScore -= 0.25;
+      intuitionReasons.push(`Mercury in ${mercury.sign} (precise communicator)`);
     }
 
     if (mercury.house === 9 || mercury.house === 11) {
-      nScore += 0.5;
-      intuitionReasons.push(`Mercury in ${mercury.house}th house (vision)`);
+      nScore += 0.65;
+      intuitionReasons.push(`Mercury in ${mercury.house}th house (pattern/network lens)`);
     }
   }
 
-  // Sun in Fire/Air = present, action-oriented (S baseline, but air adds N)
-  if (sun) {
-    const sunElement = getElement(sun.sign);
-    if (sunElement === "fire") {
-      nScore += 0.3; // Fire sun = slight intuition, mostly sensing
-      intuitionReasons.push(`Sun in ${sun.sign} (fire)`);
-    }
-  }
-
-  // Neptune/Uranus in 1st/10th house = visionary mask (only if prominent)
   if (uranus && (uranus.house === 1 || uranus.house === 10)) {
     nScore += 0.7;
-    intuitionReasons.push(`Uranus in ${uranus.house}th house (visionary)`);
+    intuitionReasons.push(`Uranus in ${uranus.house}th house (visionary mask)`);
   }
 
-  const hardwareS_N = nScore > 0.5 ? "N" : "S";
+  const hardwareS_N = nScore > 0 ? "N" : "S";
 
   // === T/F: Thinking vs Feeling (Hardware) ===
-  // Mars in Air = logical, strategic
+  // How the mask reasons in public: Mercury and Mars lead; Moon stays in firmware.
   let tScore = 0;
+
+  if (mercury) {
+    const mercuryElement = getElement(mercury.sign);
+    if (mercuryElement === "air" || mercuryElement === "earth") {
+      tScore += 0.75;
+      thinkingReasons.push(`Mercury in ${mercury.sign} (analytical mask)`);
+    } else if (mercuryElement === "fire") {
+      tScore += 0.35;
+      thinkingReasons.push(`Mercury in ${mercury.sign} (decisive mask)`);
+    } else if (mercuryElement === "water") {
+      tScore -= 0.35;
+      thinkingReasons.push(`Mercury in ${mercury.sign} (empathic mask)`);
+    }
+  }
 
   if (mars) {
     const marsElement = getElement(mars.sign);
     if (marsElement === "air") {
-      tScore += 0.8; // Logical action
-      thinkingReasons.push(`Mars in ${mars.sign} (air - logical action)`);
+      tScore += 0.55;
+      thinkingReasons.push(`Mars in ${mars.sign} (strategic mask)`);
     } else if (marsElement === "fire") {
-      tScore += 0.3; // Fire mars = assertive but not necessarily thinking
-      thinkingReasons.push(`Mars in ${mars.sign} (fire - assertive)`);
+      tScore += 0.2;
+      thinkingReasons.push(`Mars in ${mars.sign} (direct mask)`);
     }
   }
 
-  // Saturn in 1st/10th = structured, professional demeanor
   if (saturn && (saturn.house === 1 || saturn.house === 10)) {
-    tScore += 0.4;
-    thinkingReasons.push(`Saturn in ${saturn.house}th house (controlled)`);
+    tScore += 0.35;
+    thinkingReasons.push(`Saturn in ${saturn.house}th house (controlled mask)`);
   }
 
-  // Moon in water = feeling (subtract from T)
-  if (moon) {
-    const moonElement = getElement(moon.sign);
-    if (moonElement === "water") {
-      tScore -= 0.5; // Water moon = emotional underneath
-    }
-  }
-
-  // Venus in fire/air = values-oriented feeling
   if (params.venus) {
     const venusElement = getElement(params.venus.sign);
     if (venusElement === "water") {
-      tScore -= 0.3;
+      tScore -= 0.25;
+      thinkingReasons.push(`Venus in ${params.venus.sign} (relational mask)`);
     }
   }
 
-  const hardwareT_F = tScore > 0.5 ? "T" : "F";
+  const hardwareT_F = tScore > 0 ? "T" : "F";
 
   // === J/P: Judging vs Perceiving (Hardware) ===
-  // Focus on MC + 10th house (career/public persona = structured)
+  // Public persona structure: MC modality is primary for the mask.
   let jScore = 0;
 
-  // MC in Cardinal = structured public image
   const mcMode = getMode(mc.sign);
   if (mcMode === "cardinal") {
-    jScore += 1.0;
-    judgingReasons.push(`MC in ${mc.sign} (cardinal - goal-oriented)`);
+    jScore += 1;
+    judgingReasons.push(`MC in ${mc.sign} (cardinal - structured public image)`);
+  } else {
+    jScore -= 0.75;
+    judgingReasons.push(`MC in ${mc.sign} (${mcMode} - adaptive public image)`);
   }
 
-  // Saturn cardinal = disciplined
   if (saturn) {
     const saturnMode = getMode(saturn.sign);
     if (saturnMode === "cardinal") {
-      jScore += 0.5;
-      judgingReasons.push(`Saturn in ${saturn.sign} (cardinal - ordered)`);
+      jScore += 0.35;
+      judgingReasons.push(`Saturn in ${saturn.sign} (cardinal discipline)`);
     }
   }
 
-  // 10th house planets = achievement/structure focus
-  const tenthHouseCount = positions.filter((p) => p.house === 10).length;
-  if (tenthHouseCount >= 2) {
-    jScore += 0.5;
-    judgingReasons.push(`${tenthHouseCount} planets in 10th house`);
-  }
-
-  const hardwareJ_P = jScore > 0.5 ? "J" : "P";
+  const hardwareJ_P = jScore > 0 ? "J" : "P";
 
   // Compute hardware MBTI type
   const hardwareType = `${hardwareE_I}${hardwareS_N}${hardwareT_F}${hardwareJ_P}`;
@@ -470,6 +542,7 @@ function computeFirmwareLayer(params: {
   northNode?: PlanetPosition;
   positions: PlanetPosition[];
   chart: BirthChartData;
+  retrogradeOverlay?: boolean;
 }): MBTILayerResult {
   const {
     ascendant,
@@ -485,199 +558,197 @@ function computeFirmwareLayer(params: {
     northNode,
     positions,
     chart,
+    retrogradeOverlay = false,
   } = params;
+
+  const rxBodies = [mercury, venus, mars, jupiter, saturn, uranus, neptune, pluto];
+  const rxBoost = retrogradeOverlay ? sumRetrogradeBoosts(rxBodies) : emptyBoost();
+  const rxNames = retrogradeOverlay
+    ? rxBodies.filter((p) => isNatalRetrograde(p) && !String(p?.name || '').toLowerCase().includes('node')).map((p) => p!.name)
+    : [];
 
   const extraversionReasons: string[] = [];
   const intuitionReasons: string[] = [];
   const thinkingReasons: string[] = [];
   const judgingReasons: string[] = [];
 
-  // === E/I: Introversion — Weight-based + Hard Locks ===
-  // Weights: Moon (35%), Ascendant (25%), Sun (20%), Mercury (20%)
-  // Hard lock: Scorpio Moon or Scorpio Ascendant → always 'I'
-  // Leo Sun special rule: E only when Moon AND Asc both vote E, otherwise I
-
-  // 12th house count needed here and in J/P section below
+  // === E/I: weighted vote only ===
+  // Moon 35%, Asc 25%, Sun 20%, Mercury 20%. Compare I vs E totals.
+  // No Scorpio hard-lock. No Leo-Sun "E only if Moon AND Asc vote E".
   const twelfthHouseCount = positions.filter((p) => p.house === 12).length;
 
-  const moonSign_ei  = moon?.sign?.toLowerCase() ?? '';
-  const ascSign_ei   = ascendant?.sign?.toLowerCase() ?? '';
-  const sunSign_ei   = params.sun?.sign?.toLowerCase() ?? '';
+  const moonVote: 'I' | 'E' =
+    getElement(moon?.sign ?? '') === 'water' || getElement(moon?.sign ?? '') === 'earth' ? 'I' : 'E';
+  const ascVote: 'I' | 'E' =
+    getElement(ascendant?.sign ?? '') === 'water' || getElement(ascendant?.sign ?? '') === 'earth' ? 'I' : 'E';
+  const sunVote: 'I' | 'E' =
+    getElement(params.sun?.sign ?? '') === 'fire' || getElement(params.sun?.sign ?? '') === 'air' ? 'E' : 'I';
+  const mercuryVote: 'I' | 'E' =
+    getElement(mercury?.sign ?? '') === 'air' || getElement(mercury?.sign ?? '') === 'fire' ? 'E' : 'I';
 
-  let firmwareE_I: string;
+  const WEIGHTS = { moon: 0.35, asc: 0.25, sun: 0.2, mercury: 0.2 } as const;
+  const iBase =
+    (moonVote === 'I' ? WEIGHTS.moon : 0) +
+    (ascVote === 'I' ? WEIGHTS.asc : 0) +
+    (sunVote === 'I' ? WEIGHTS.sun : 0) +
+    (mercuryVote === 'I' ? WEIGHTS.mercury : 0);
+  const eBase = 1 - iBase;
+  const iScore = iBase + rxBoost.iBoost;
+  const eScore = eBase;
 
-  if (moonSign_ei === 'scorpio' || ascSign_ei === 'scorpio') {
-    // Hard lock — water fixed signs with hidden depth are always introverted
-    firmwareE_I = 'I';
-    const lockSrc = moonSign_ei === 'scorpio' ? 'Scorpio Moon' : 'Scorpio Ascendant';
-    extraversionReasons.push(`HARD LOCK: ${lockSrc} → I (unconditional)`);
-    console.log(`[MBTI E/I Firmware] HARD LOCK: ${lockSrc} → I`);
-  } else {
-    // Weight-based vote from each point of light
-    const moonVote: 'I' | 'E' =
-      getElement(moon?.sign ?? '') === 'water' || getElement(moon?.sign ?? '') === 'earth' ? 'I' : 'E';
-    const ascVote: 'I' | 'E' =
-      getElement(ascendant?.sign ?? '') === 'water' || getElement(ascendant?.sign ?? '') === 'earth' ? 'I' : 'E';
+  const firmwareE_I: 'I' | 'E' = iScore > eScore ? 'I' : 'E';
 
-    // Leo Sun → 'E' only when Moon AND Asc both already vote E; otherwise default to 'I'
-    let sunVote: 'I' | 'E';
-    if (sunSign_ei === 'leo') {
-      sunVote = (moonVote === 'E' && ascVote === 'E') ? 'E' : 'I';
-    } else {
-      sunVote =
-        getElement(params.sun?.sign ?? '') === 'fire' || getElement(params.sun?.sign ?? '') === 'air' ? 'E' : 'I';
-    }
-
-    const mercuryVote: 'I' | 'E' =
-      getElement(mercury?.sign ?? '') === 'air' || getElement(mercury?.sign ?? '') === 'fire' ? 'E' : 'I';
-
-    const iWeight =
-      (moonVote    === 'I' ? 0.35 : 0) +
-      (ascVote     === 'I' ? 0.25 : 0) +
-      (sunVote     === 'I' ? 0.20 : 0) +
-      (mercuryVote === 'I' ? 0.20 : 0);
-
-    firmwareE_I = iWeight >= 0.50 ? 'I' : 'E';
-
+  extraversionReasons.push(
+    `Moon: ${moonVote} (35%), Asc: ${ascVote} (25%), Sun: ${sunVote} (20%), Mercury: ${mercuryVote} (20%) → I ${iScore.toFixed(2)} vs E ${eScore.toFixed(2)} → ${firmwareE_I}`
+  );
+  if (rxNames.length) {
+    extraversionReasons.push(`Retrograde overlay using ${rxNames.join(', ')} Rx`);
+  }
+  if (isMbtiDebugEnabled()) {
     console.log(
-      `[MBTI E/I Firmware] Moon: ${moonVote} (35%), Asc: ${ascVote} (25%), ` +
-      `Sun: ${sunVote} (20%), Mercury: ${mercuryVote} (20%) → I-weight: ${iWeight.toFixed(2)} → ${firmwareE_I}`
-    );
-    extraversionReasons.push(
-      `Moon: ${moonVote} (35%), Asc: ${ascVote} (25%), Sun: ${sunVote} (20%), Mercury: ${mercuryVote} (20%) → ${firmwareE_I}`
+      `[MBTI E/I Firmware] Moon: ${moonVote} Sun: ${sunVote} Asc: ${ascVote} Mercury: ${mercuryVote} → I ${iScore.toFixed(2)} vs E ${eScore.toFixed(2)} → ${firmwareE_I}`
     );
   }
 
-  // === S/N: Intuition (boosted for firmware core) ===
+  // === S/N: Moon + Mercury vote; N is not the default ===
   let nScore = 0;
 
-  // North Node = soul's direction (intuitive)
-  if (northNode) {
-    const nnElement = getElement(northNode.sign);
-    if (nnElement === "water") {
-      nScore += 1.5; // South Node = air/fire (needs water intuition)
-      intuitionReasons.push(`North Node in ${northNode.sign} (psychic growth)`);
-    } else if (nnElement === "air") {
-      nScore += 1.2;
-      intuitionReasons.push(`North Node in ${northNode.sign} (intellectual intuition)`);
-    }
-  }
-
-  // Moon in 8th house = hidden transformational depth (strong N for INFJ)
-  if (moon && moon.house === 8) {
-    nScore += 0.9;
-    intuitionReasons.push(`Moon in 8th house (hidden psychic depth)`);
-  }
-
-  // Moon in 4th house = roots-connected intuition
-  if (moon && moon.house === 4) {
-    nScore += 0.5;
-    intuitionReasons.push(`Moon in 4th house (ancestral intuition)`);
-  }
-
-  // Moon in Scorpio/Pisces = profound psychic capacity
-  if (moon) {
-    const moonSign = moon.sign.toLowerCase();
-    if (moonSign === "scorpio") {
-      nScore += 1.0;
-      intuitionReasons.push(`Moon in Scorpio (deep psychological intuition)`);
-    } else if (moonSign === "pisces") {
-      nScore += 1.2;
-      intuitionReasons.push(`Moon in Pisces (mystical intuition)`);
-    } else if (getElement(moon.sign) === "water") {
-      nScore += 0.8;
-      intuitionReasons.push(`Moon in ${moon.sign} (emotional intuition)`);
-    }
-  }
-
-  // Neptune prominent = mystical inner world
-  if (neptune && (neptune.house === 1 || neptune.house === 9 || neptune.house === 12)) {
-    nScore += 1.0;
-    intuitionReasons.push(`Neptune in ${neptune.house}th house (mystical)`);
-  }
-
-  // Mercury in 12th = unconscious knowledge
-  if (mercury && mercury.house === 12) {
-    nScore += 0.7;
-    intuitionReasons.push(`Mercury in 12th house (deep knowing)`);
-  }
-
-  // Pluto prominent = transformational insight
-  if (pluto && (pluto.house === 8 || pluto.house === 12)) {
-    nScore += 0.6;
-    intuitionReasons.push(`Pluto in ${pluto.house}th house (transformational insight)`);
-  }
-
-  const firmwareS_N = nScore > 0.6 ? "N" : "S";
-
-  // === T/F: Feeling (boosted for firmware core) ===
-  let tScore = 0;
-
-  // Moon in water = deep empathy, strong feeling
   if (moon) {
     const moonElement = getElement(moon.sign);
-    if (moonElement === "water") {
-      tScore -= 1.2; // Strongly feeling
-      // Don't add to thinking reasons
-    } else if (moonElement === "earth") {
-      tScore -= 0.4; // Earth moon = grounded feeling
-    } else if (moonElement === "air") {
-      tScore += 0.2; // Air moon = slight thinking tendency
-      thinkingReasons.push(`Moon in ${moon.sign} (air - detached)`);
+    const moonSign = moon.sign.toLowerCase();
+    if (moonSign === 'scorpio') {
+      nScore += 1.0;
+      intuitionReasons.push('Moon in Scorpio (psychological intuition)');
+    } else if (moonSign === 'pisces') {
+      nScore += 0.9;
+      intuitionReasons.push('Moon in Pisces (imaginal intuition)');
+    } else if (moonElement === 'water' || moonElement === 'air') {
+      nScore += 0.45;
+      intuitionReasons.push(`Moon in ${moon.sign} (${moonElement} — pattern-oriented)`);
+    } else if (moonElement === 'earth') {
+      nScore -= 0.55;
+      intuitionReasons.push(`Moon in ${moon.sign} (earth — concrete inner world)`);
+    } else if (moonElement === 'fire') {
+      nScore += 0.15;
+      intuitionReasons.push(`Moon in ${moon.sign} (fire — impressionistic)`);
     }
   }
 
-  // Neptune aspects to personal planets = compassion
-  if (neptune && mercury) {
-    if (
-      hasAspect(neptune, "Mercury", ["conjunction", "trine", "sextile"], chart)
-    ) {
-      tScore -= 0.5; // Intuitive compassion over logic
+  if (mercury) {
+    const mercuryElement = getElement(mercury.sign);
+    if (mercuryElement === 'air') {
+      nScore += 0.5;
+      intuitionReasons.push(`Mercury in ${mercury.sign} (abstract mind)`);
+    } else if (mercuryElement === 'fire') {
+      nScore += 0.25;
+      intuitionReasons.push(`Mercury in ${mercury.sign} (idea-forward mind)`);
+    } else if (mercuryElement === 'earth') {
+      nScore -= 0.25;
+      intuitionReasons.push(`Mercury in ${mercury.sign} (precise, sensing mind)`);
+    } else if (mercuryElement === 'water') {
+      nScore += 0.2;
+      intuitionReasons.push(`Mercury in ${mercury.sign} (felt knowing)`);
+    }
+    if (mercury.house === 9 || mercury.house === 11) {
+      nScore += 0.35;
+      intuitionReasons.push(`Mercury in ${mercury.house}th house (pattern/network lens)`);
     }
   }
 
-  if (neptune && moon) {
-    if (hasAspect(neptune, "Moon", ["conjunction", "trine", "sextile"], chart)) {
-      tScore -= 0.6; // Mystical emotional understanding
+  if (northNode) {
+    const nnElement = getElement(northNode.sign);
+    if (nnElement === 'air' || nnElement === 'water') {
+      nScore += 0.4;
+      intuitionReasons.push(`North Node in ${northNode.sign} (growth through pattern)`);
+    } else if (nnElement === 'earth') {
+      nScore -= 0.3;
+      intuitionReasons.push(`North Node in ${northNode.sign} (growth through the concrete)`);
     }
   }
 
-  // Pluto aspects = psychological depth, introspection (feeling tendency)
-  if (pluto && moon) {
-    if (hasAspect(pluto, "Moon", ["conjunction", "trine", "sextile"], chart)) {
+  if (moon && moon.house === 8) {
+    nScore += 0.35;
+    intuitionReasons.push('Moon in 8th house (depth perception)');
+  }
+
+  if (rxBoost.nBoost) {
+    nScore += rxBoost.nBoost;
+    intuitionReasons.push('Retrograde overlay (inner processing, not outer show)');
+  }
+
+  const firmwareS_N = nScore > 0.45 ? 'N' : 'S';
+
+  // === T/F: Moon (values) + Mercury (how the inner mind decides) ===
+  let tScore = 0;
+
+  if (moon) {
+    const moonElement = getElement(moon.sign);
+    if (moonElement === 'water') {
+      tScore -= 0.8;
+      thinkingReasons.push(`Moon in ${moon.sign} (water — felt values)`);
+    } else if (moonElement === 'air') {
+      tScore += 0.5;
+      thinkingReasons.push(`Moon in ${moon.sign} (air — detached values)`);
+    } else if (moonElement === 'fire') {
+      tScore += 0.1;
+      thinkingReasons.push(`Moon in ${moon.sign} (fire — heat over analysis)`);
+    } else if (moonElement === 'earth') {
+      tScore += 0.15;
+      thinkingReasons.push(`Moon in ${moon.sign} (earth — pragmatic values)`);
+    }
+  }
+
+  if (mercury) {
+    const mercuryElement = getElement(mercury.sign);
+    if (mercuryElement === 'air' || mercuryElement === 'earth') {
+      tScore += 0.55;
+      thinkingReasons.push(`Mercury in ${mercury.sign} (analytical inner mind)`);
+    } else if (mercuryElement === 'fire') {
+      tScore += 0.2;
+      thinkingReasons.push(`Mercury in ${mercury.sign} (decisive inner mind)`);
+    } else if (mercuryElement === 'water') {
       tScore -= 0.4;
+      thinkingReasons.push(`Mercury in ${mercury.sign} (empathic inner mind)`);
     }
   }
 
-  // Venus in water = values emotional connection
   if (venus) {
     const venusElement = getElement(venus.sign);
-    if (venusElement === "water") {
-      tScore -= 0.4;
+    if (venusElement === 'water') {
+      tScore -= 0.35;
+      thinkingReasons.push(`Venus in ${venus.sign} (relational values)`);
     }
   }
 
-  const firmwareT_F = tScore > 0.4 ? "T" : "F";
+  if (neptune && moon && hasAspect(neptune, 'Moon', ['conjunction', 'trine', 'sextile'], chart)) {
+    tScore -= 0.25;
+    thinkingReasons.push('Neptune–Moon (felt over formal logic)');
+  }
 
-  // === J/P: Judging vs Perceiving — inner commitment vs openness ===
-  // INFJ key insight: J comes from FIXED CONVICTION, not external structure.
-  // Fixed signs = deep inner commitment = J. Cardinal = initiating purpose = J.
-  // The old logic only penalized J, ignoring the most important signal.
+  if (rxBoost.fBoost) {
+    tScore -= rxBoost.fBoost;
+    thinkingReasons.push('Retrograde overlay (inner values over outer performance)');
+  }
+  if (rxBoost.iBoost) {
+    extraversionReasons.push('Retrograde overlay (energy turned inward)');
+  }
+
+  const firmwareT_F = tScore > 0.35 ? 'T' : 'F';
+
+  // === J/P: inner close-the-loop vs keep-options-open ===
   let jScore = 0;
 
-  // Moon in Fixed sign = STRONGEST J indicator in firmware
-  // Fixed signs (Scorpio, Taurus, Leo, Aquarius) signal unwavering inner resolve
   if (moon) {
     const moonMode = getMode(moon.sign);
     if (moonMode === 'fixed') {
-      jScore += 1.2; // Fixed moon = deep inner commitment = J
-      judgingReasons.push(`Moon in ${moon.sign} (fixed — inner conviction, J)`);
+      jScore += 0.85;
+      judgingReasons.push(`Moon in ${moon.sign} (fixed — inner close-the-loop)`);
     } else if (moonMode === 'cardinal') {
-      jScore += 0.6; // Cardinal moon = purposeful inner drive = J
-      judgingReasons.push(`Moon in ${moon.sign} (cardinal — inner initiative, J)`);
+      jScore += 0.35;
+      judgingReasons.push(`Moon in ${moon.sign} (cardinal — inner initiative)`);
     } else if (moonMode === 'mutable') {
-      jScore -= 0.3; // Mutable moon = flexible inner world = P
-      judgingReasons.push(`Moon in ${moon.sign} (mutable — adaptable inner world)`);
+      jScore -= 0.55;
+      judgingReasons.push(`Moon in ${moon.sign} (mutable — keep options open)`);
     }
   }
 
@@ -702,8 +773,8 @@ function computeFirmwareLayer(params: {
   }
 
   // 12th house stellium = mutable/mystical but reduces J less severely than before
-  if (twelfthHouseCount >= 2) {
-    jScore -= 0.3; // (reduced from -0.6) – 12th house softens J but doesn't negate fixed moon
+  if (twelfthHouseCount >= 3) {
+    jScore -= 0.25;
     judgingReasons.push(`${twelfthHouseCount} planets in 12th house (fluid inner world)`);
   }
 
@@ -726,7 +797,12 @@ function computeFirmwareLayer(params: {
     }
   }
 
-  const firmwareJ_P = jScore > 0.0 ? 'J' : 'P';
+  if (rxBoost.pBoost) {
+    jScore -= rxBoost.pBoost;
+    judgingReasons.push('Retrograde overlay (inner process stays open — P)');
+  }
+
+  const firmwareJ_P = jScore >= 0.4 ? 'J' : 'P';
 
   // Compute firmware MBTI type
   const firmwareType = `${firmwareE_I}${firmwareS_N}${firmwareT_F}${firmwareJ_P}`;

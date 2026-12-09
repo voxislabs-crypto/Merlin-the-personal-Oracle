@@ -7,6 +7,8 @@ import { useState, useEffect } from "react";
 import { Eye, Sparkles, Scroll, MessageCircle } from "lucide-react";
 import type { OracleTonePreset } from '@/lib/oracle-output';
 import { useOraclePreferences } from '@/hooks/useOraclePreferences';
+import { useMbtiOverride } from '@/hooks/useMbtiOverride';
+import { MbtiCoreOverrideControl } from '@/components/dashboard/MbtiCoreOverrideControl';
 
 type ReadingPreset = 'plain' | 'warm' | 'bullshit' | 'oracle';
 type InterpretationMode = 'grok' | 'traditional';
@@ -23,9 +25,16 @@ export default function ProfilePage() {
   const [oracleMode, setOracleMode] = useState<OracleMode>('auto');
   const [includeLikelihood, setIncludeLikelihood] = useState(true);
   const [ancientLayer, setAncientLayer] = useState(false);
+  const [retrogradeOverlay, setRetrogradeOverlay] = useState(false);
   const [prophecyPolishMode, setProphecyPolishMode] = useState<ProphecyPolishMode>('engine');
   const [syncMessage, setSyncMessage] = useState('');
   const { preferences, persistPreferences } = useOraclePreferences({ enabled: isLoaded && !!user });
+  const {
+    coreOverride,
+    setCoreOverride,
+    clearCoreOverride,
+    saving: coreOverrideSaving,
+  } = useMbtiOverride();
 
   useEffect(() => {
     setClarityMode(preferences.clarityMode);
@@ -37,6 +46,7 @@ export default function ProfilePage() {
     setIncludeLikelihood(preferences.includeLikelihood);
     setAncientLayer(preferences.ancientLayer);
     setProphecyPolishMode(preferences.prophecyPolishMode);
+    setRetrogradeOverlay(preferences.retrogradeOverlay);
   }, [preferences]);
 
   const persistOraclePreferences = async (next: Partial<{
@@ -49,6 +59,7 @@ export default function ProfilePage() {
     includeLikelihood: boolean;
     ancientLayer: boolean;
     prophecyPolishMode: ProphecyPolishMode;
+    retrogradeOverlay: boolean;
   }>) => {
     try {
       const { synced } = await persistPreferences(next);
@@ -121,6 +132,13 @@ export default function ProfilePage() {
     setAncientLayer(next);
     localStorage.setItem('merlin_ancient_layer', String(next));
     void persistOraclePreferences({ ancientLayer: next });
+  };
+
+  const toggleRetrogradeOverlay = () => {
+    const next = !retrogradeOverlay;
+    setRetrogradeOverlay(next);
+    localStorage.setItem('merlin_retrograde_overlay', String(next));
+    void persistOraclePreferences({ retrogradeOverlay: next });
   };
 
   const setReadingLens = (lens: 'modern' | 'ancient') => {
@@ -597,6 +615,48 @@ export default function ProfilePage() {
               >
                 {questLogEnabled ? 'Quests On' : 'Quests Off'}
               </button>
+            </div>
+
+            <div className="flex items-start justify-between gap-6 flex-wrap">
+              <div className="flex-1 min-w-[200px]">
+                <p className="text-white font-semibold mb-1 flex items-center gap-2">
+                  <Eye size={16} className="text-indigo-400" />
+                  Retrograde overlay
+                </p>
+                <p className="text-gray-400 text-sm">
+                  {retrogradeOverlay
+                    ? 'Natal retrogrades rewrite Core toward inner process (more I / N / F / P). Mask stays the public face. Off is the base engine.'
+                    : 'Retrogrades are ignored. Core uses the base Moon/Mercury vote only. Turn on to A/B the Core type.'}
+                </p>
+              </div>
+              <button
+                onClick={toggleRetrogradeOverlay}
+                className={`px-4 py-2 border rounded-lg font-semibold transition-all ${
+                  retrogradeOverlay
+                    ? 'bg-indigo-500/20 border-indigo-500/30 text-indigo-100 hover:bg-indigo-500/30'
+                    : 'bg-slate-800/50 border-slate-700 text-slate-300 hover:bg-slate-700/70'
+                }`}
+              >
+                {retrogradeOverlay ? 'Overlay On' : 'Overlay Off'}
+              </button>
+            </div>
+
+            <div className="flex items-start justify-between gap-6 flex-wrap">
+              <div className="flex-1 min-w-[200px]">
+                <p className="text-white font-semibold mb-1">Core type</p>
+                <p className="text-gray-400 text-sm">
+                  {coreOverride
+                    ? `I set this to ${coreOverride}. Voice, overlay copy, and storm wording follow this Core. Mask stays calculated. Clear to return to the engine.`
+                    : 'Calculated from your chart. If you already know your Core, set it here — the histogram does not have to agree first.'}
+                </p>
+              </div>
+              <MbtiCoreOverrideControl
+                coreOverride={coreOverride}
+                onSet={setCoreOverride}
+                onClear={clearCoreOverride}
+                saving={coreOverrideSaving}
+                disabled={!user}
+              />
             </div>
           </div>
 

@@ -15,15 +15,7 @@ import {
   Dignity,
 } from "@/types/astrology";
 
-// Function to safely get sweph at runtime
-function getSweph() {
-  try {
-    return require("sweph");
-  } catch (error) {
-    return null;
-  }
-}
-
+import { getSweph } from '@/lib/sweph-runtime';
 import { normalizeAngle } from "@/lib/engine";
 
 // Dignities (essential and accidental)

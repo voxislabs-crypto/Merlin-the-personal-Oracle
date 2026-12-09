@@ -8,9 +8,16 @@ export type PredictionTheme =
 
 export type ConfluencePhase = 'building' | 'peak' | 'integrating';
 
+export type ConfluenceSignalSource =
+  | 'transit'
+  | 'lunar'
+  | 'progressed-moon'
+  | 'solar-arc'
+  | 'profection';
+
 export interface ActiveScoredSignal {
   signalId: string;
-  source: 'transit' | 'lunar' | 'progressed-moon';
+  source: ConfluenceSignalSource;
   label: string;
   score: number;
   themes: PredictionTheme[];

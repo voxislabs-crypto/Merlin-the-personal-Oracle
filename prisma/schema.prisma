@@ -3,8 +3,10 @@ generator client {
 }
 
 datasource db {
+  // Local default: set DATABASE_URL="file:./dev.db" in .env
+  // Production (Vercel): use Neon/Postgres — SQLite files cannot open on serverless.
   provider = "sqlite"
-  url      = "file:./dev.db"
+  url      = env("DATABASE_URL")
 }
 
 model UserContextSnapshot {
@@ -105,4 +107,20 @@ model UserInteractionEvent {
 
   @@index([userId, createdAt])
   @@index([userId, detectedPattern])
+}
+
+model AtmospherePatternRecord {
+  id               String   @id @default(cuid())
+  userId           String
+  patternKey       String
+  patternType      String
+  sensitivityScore Float    @default(0)
+  sampleCount      Int      @default(0)
+  confidence       Float    @default(0.5)
+  tagsJson         String?
+  lastSeenAt       DateTime?
+  updatedAt        DateTime @updatedAt
+
+  @@unique([userId, patternKey])
+  @@index([userId, patternType])
 }

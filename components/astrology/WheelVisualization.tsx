@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import { calculateBirthChart } from '@/lib/engine-fallback';
+import { ZODIAC_SIGNS, type ZodiacSignName } from '@/lib/astrology/zodiac';
 
 const PLANET_GLYPHS: Record<string, string> = {
   Sun: '☉',
@@ -79,13 +80,59 @@ interface WheelProps {
   chartData: any;
   hoveredPlanet?: string | null;
   setHoveredPlanet?: (name: string | null) => void;
+  selectedPlanet?: string | null;
+  selectedSign?: ZodiacSignName | null;
+  onPlanetSelect?: (name: string | null) => void;
+  onSignSelect?: (name: ZodiacSignName | null) => void;
 }
 
-export function WheelVisualization({ chartData, hoveredPlanet, setHoveredPlanet }: WheelProps) {
+function signWedgePath(cx: number, cy: number, r: number, signIndex: number): string {
+  const startDeg = signIndex * 30;
+  const endDeg = (signIndex + 1) * 30;
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const x1 = cx + r * Math.sin(toRad(startDeg));
+  const y1 = cy - r * Math.cos(toRad(startDeg));
+  const x2 = cx + r * Math.sin(toRad(endDeg));
+  const y2 = cy - r * Math.cos(toRad(endDeg));
+  return `M ${cx} ${cy} L ${x1} ${y1} A ${r} ${r} 0 0 1 ${x2} ${y2} Z`;
+}
+
+export function WheelVisualization({
+  chartData,
+  hoveredPlanet,
+  setHoveredPlanet,
+  selectedPlanet: selectedPlanetProp,
+  selectedSign: selectedSignProp,
+  onPlanetSelect,
+  onSignSelect,
+}: WheelProps) {
   const [showTransits, setShowTransits] = useState(false);
   const [transitData, setTransitData] = useState<any>(null);
-  const [selectedPlanet, setSelectedPlanet] = useState<string | null>(null);
+  const [internalSelectedPlanet, setInternalSelectedPlanet] = useState<string | null>(null);
   const [hoveredAspect, setHoveredAspect] = useState<any>(null);
+
+  const isControlled = Boolean(onPlanetSelect);
+  const selectedPlanet = isControlled ? (selectedPlanetProp ?? null) : internalSelectedPlanet;
+  const selectedSign = selectedSignProp ?? null;
+
+  const handlePlanetClick = (name: string) => {
+    const next = selectedPlanet === name ? null : name;
+    if (isControlled) {
+      onPlanetSelect?.(next);
+      if (next) onSignSelect?.(null);
+    } else {
+      setInternalSelectedPlanet(next);
+    }
+  };
+
+  const handleSignClick = (name: ZodiacSignName) => {
+    const next = selectedSign === name ? null : name;
+    onSignSelect?.(next);
+    if (next) {
+      onPlanetSelect?.(null);
+      if (!isControlled) setInternalSelectedPlanet(null);
+    }
+  };
 
   // Calculate transit data when toggled
   useEffect(() => {
@@ -223,28 +270,60 @@ export function WheelVisualization({ chartData, hoveredPlanet, setHoveredPlanet 
           );
         })}
 
-        {/* Zodiac glyphs with subtle counter-rotation */}
+        {/* Zodiac signs — clickable with selection highlight */}
         <motion.g
           animate={{ rotate: -360 }}
           transition={{ duration: 420, repeat: Infinity, ease: 'linear' }}
           style={{ transformOrigin: `${centerX}px ${centerY}px` }}
         >
-          {['♈', '♉', '♊', '♋', '♌', '♍', '♎', '♏', '♐', '♑', '♒', '♓'].map((glyph, i) => {
+          {ZODIAC_SIGNS.map((sign, i) => {
             const angle = i * 30 + 15;
             const { x, y } = getXY(angle, radius * 1.08);
+            const isSelected = selectedSign === sign.name;
+            const isDimmed = Boolean(selectedSign && !isSelected);
+
             return (
-              <text
-                key={i}
-                x={x}
-                y={y}
-                fill="#fcd34d"
-                fontSize="42"
-                textAnchor="middle"
-                dominantBaseline="middle"
-                opacity="0.9"
+              <g
+                key={sign.name}
+                className="cursor-pointer"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleSignClick(sign.name);
+                }}
+                role="button"
+                aria-label={`${sign.name} sign`}
+                aria-pressed={isSelected}
               >
-                {glyph}
-              </text>
+                {isSelected && (
+                  <path
+                    d={signWedgePath(centerX, centerY, radius * 1.02, i)}
+                    fill="#fcd34d"
+                    opacity="0.18"
+                    stroke="#fcd34d"
+                    strokeWidth="2"
+                  />
+                )}
+                <circle
+                  cx={x}
+                  cy={y}
+                  r={isSelected ? 34 : 28}
+                  fill={isSelected ? '#fcd34d' : 'transparent'}
+                  opacity={isSelected ? 0.25 : 0}
+                />
+                <text
+                  x={x}
+                  y={y}
+                  fill={isSelected ? '#fff7ed' : '#fcd34d'}
+                  fontSize={isSelected ? 46 : 42}
+                  fontWeight={isSelected ? 700 : 400}
+                  textAnchor="middle"
+                  dominantBaseline="middle"
+                  opacity={isDimmed ? 0.35 : isSelected ? 1 : 0.9}
+                  filter={isSelected ? 'url(#goldenGlow)' : undefined}
+                >
+                  {sign.glyph}
+                </text>
+              </g>
             );
           })}
         </motion.g>
@@ -255,10 +334,24 @@ export function WheelVisualization({ chartData, hoveredPlanet, setHoveredPlanet 
           const orbitRadius = radius * orbitScale;
           const { x, y } = getXY(p.angle || p.longitude || 0, orbitRadius);
           const isHovered = hoveredPlanet === p.name;
+          const isSelected = selectedPlanet === p.name;
+          const isDimmed = Boolean(selectedPlanet && !isSelected);
           const glyph = PLANET_GLYPHS[p.name] || '●';
 
           return (
-            <g key={p.name} onMouseEnter={() => setHoveredPlanet?.(p.name)} onMouseLeave={() => setHoveredPlanet?.(null)} onClick={() => setSelectedPlanet(p.name)} className="cursor-pointer">
+            <g
+              key={p.name}
+              onMouseEnter={() => setHoveredPlanet?.(p.name)}
+              onMouseLeave={() => setHoveredPlanet?.(null)}
+              onClick={(e) => {
+                e.stopPropagation();
+                handlePlanetClick(p.name);
+              }}
+              className="cursor-pointer"
+              role="button"
+              aria-label={`${p.name} in ${p.sign}`}
+              aria-pressed={isSelected}
+            >
               <circle
                 cx={centerX}
                 cy={centerY}
@@ -270,28 +363,40 @@ export function WheelVisualization({ chartData, hoveredPlanet, setHoveredPlanet 
                 strokeDasharray="4 6"
               />
 
-              {isHovered && (
+              {(isHovered || isSelected) && (
                 <motion.circle
                   cx={x}
                   cy={y}
-                  r="40"
+                  r={isSelected ? 44 : 40}
                   fill="#fcd34d"
-                  opacity="0.4"
+                  opacity={isSelected ? 0.55 : 0.4}
                   initial={{ scale: 0 }}
                   animate={{ scale: 1 }}
-                  transition={{ type: "spring", stiffness: 200 }}
+                  transition={{ type: 'spring', stiffness: 200 }}
+                />
+              )}
+              {isSelected && (
+                <circle
+                  cx={x}
+                  cy={y}
+                  r={48}
+                  fill="none"
+                  stroke="#fcd34d"
+                  strokeWidth={3}
+                  opacity={0.9}
                 />
               )}
 
               <motion.text
                 x={x}
                 y={y}
-                fill="#fcd34d"
-                fontSize="40"
+                fill={isSelected ? '#fff7ed' : '#fcd34d'}
+                fontSize={isSelected ? 44 : 40}
+                fontWeight={isSelected ? 700 : 400}
                 textAnchor="middle"
                 dominantBaseline="middle"
-                filter={isHovered ? "url(#goldenGlow)" : ""}
-                opacity={isHovered ? 1 : 0.8}
+                filter={isHovered || isSelected ? 'url(#goldenGlow)' : ''}
+                opacity={isDimmed ? 0.35 : isHovered || isSelected ? 1 : 0.8}
               >
                 {glyph}
               </motion.text>
@@ -427,9 +532,9 @@ export function WheelVisualization({ chartData, hoveredPlanet, setHoveredPlanet 
         })()}
       </div>
 
-      {/* Planet Reading Modal */}
-      {selectedPlanet && (
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-50" onClick={() => setSelectedPlanet(null)}>
+      {/* Planet Reading Modal — legacy fallback when wheel is not parent-controlled */}
+      {!isControlled && selectedPlanet && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-50" onClick={() => setInternalSelectedPlanet(null)}>
           <motion.div
             initial={{ scale: 0.8, opacity: 0 }}
             animate={{ scale: 1, opacity: 1 }}
@@ -442,7 +547,7 @@ export function WheelVisualization({ chartData, hoveredPlanet, setHoveredPlanet 
                 {selectedPlanet} Reading
               </h2>
               <button
-                onClick={() => setSelectedPlanet(null)}
+                onClick={() => setInternalSelectedPlanet(null)}
                 className="text-amber-400 hover:text-amber-300 text-2xl"
               >
                 ×

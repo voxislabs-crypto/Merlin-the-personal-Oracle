@@ -1,7 +1,12 @@
-import { TRANSIT_LOOKUP, getDayRating, type TransitInterpretation } from "./transit-lookup"
+import {
+  formatTransitAspectKey,
+  getDayRating,
+  resolveTransitInterpretation,
+  type TransitInterpretation,
+} from "./transit-lookup"
 import { type MBTIType } from "./mbti-system"
-import { toJulianDay, getPlanetPositions, type PlanetPositions } from "./swiss-ephemeris-core"
-import { detectAspects, type DetectedAspect } from "./aspect-detection"
+import { getPlanetPositions, type PlanetPositions } from "./swiss-ephemeris-core"
+import { type DetectedAspect } from "./aspect-detection"
 import { assignPrimaryAndSecondaryThemes } from "./theme-assignment"
 import { applyMBTIOverlay } from "./mbti-overlay"
 import { resonanceDB } from "./resonance-database"
@@ -95,22 +100,6 @@ function detectTransitAspects(currentPlanets: PlanetPositions, natalPlanets: Pla
 
 async function calculateDailyTransits(date: Date, birthData: BirthData, userId?: string): Promise<Transit[]> {
   try {
-    const currentJD = toJulianDay(
-      date.getFullYear(),
-      date.getMonth() + 1,
-      date.getDate(),
-      12, // noon
-      0,
-    )
-
-    const natalJD = toJulianDay(
-      birthData.date.getFullYear(),
-      birthData.date.getMonth() + 1,
-      birthData.date.getDate(),
-      birthData.date.getHours(),
-      birthData.date.getMinutes(),
-    )
-
     const currentPlanets = await getPlanetPositions(date)
     const natalPlanets = await getPlanetPositions(birthData.date)
 
@@ -118,8 +107,8 @@ async function calculateDailyTransits(date: Date, birthData: BirthData, userId?:
 
     const transits: Transit[] = await Promise.all(
       aspectsDetected.map(async (aspect) => {
-        const aspectKey = `${aspect.planet1} ${aspect.aspect.toLowerCase()} ${aspect.planet2}`
-        const interpretation = TRANSIT_LOOKUP[aspectKey] || TRANSIT_LOOKUP[aspect.aspect.toLowerCase()]
+        const aspectKey = formatTransitAspectKey(aspect.planet1, aspect.aspect, aspect.planet2)
+        const interpretation = resolveTransitInterpretation(aspectKey)
 
         let resonanceStats: ResonanceStats | undefined
         let adjustedScore = aspect.score || 0
@@ -142,10 +131,10 @@ async function calculateDailyTransits(date: Date, birthData: BirthData, userId?:
         return {
           transit_aspect: aspectKey,
           orb: `${Math.abs(aspect.orb).toFixed(2)}°`,
-          effect: interpretation?.effect || "neutral",
-          interpretation: interpretation?.interpretation || "Transit energy present",
-          do: interpretation?.do || ["Stay mindful of cosmic energies"],
-          dont: interpretation?.dont || ["Ignore your intuition"],
+          effect: interpretation.effect,
+          interpretation: interpretation.interpretation,
+          do: interpretation.do,
+          dont: interpretation.dont,
           score: aspect.score,
           resonanceStats,
           adjustedScore,
@@ -156,29 +145,18 @@ async function calculateDailyTransits(date: Date, birthData: BirthData, userId?:
     return transits.sort((a, b) => (b.adjustedScore || 0) - (a.adjustedScore || 0)).slice(0, 5)
   } catch (error) {
     console.error("Error calculating real transits:", error)
-    return calculateMockTransits(date, userId)
+    return calculateMockTransits(date)
   }
 }
 
-function calculateMockTransits(date: Date, userId?: string): Transit[] {
+function calculateMockTransits(date: Date): Transit[] {
   const dayOfMonth = date.getDate()
   const numTransits = Math.min(3, Math.max(1, (dayOfMonth % 4) + 1))
 
   const selectedTransits = MOCK_TRANSITS.sort(() => Math.random() - 0.5).slice(0, numTransits)
 
   return selectedTransits.map((mockTransit) => {
-    const interpretation = TRANSIT_LOOKUP[mockTransit.aspect]
-    if (!interpretation) {
-      return {
-        transit_aspect: mockTransit.aspect,
-        orb: mockTransit.orb,
-        effect: "neutral" as const,
-        interpretation: "Transit interpretation not available",
-        do: ["Stay mindful of cosmic energies"],
-        dont: ["Ignore your intuition"],
-      }
-    }
-
+    const interpretation = resolveTransitInterpretation(mockTransit.aspect)
     return {
       transit_aspect: mockTransit.aspect,
       orb: mockTransit.orb,
@@ -198,7 +176,7 @@ export async function generateDailyForecast(
 ): Promise<DailyForecast> {
   const transits = birthData
     ? await calculateDailyTransits(date, birthData, userId)
-    : calculateMockTransits(date, userId)
+    : calculateMockTransits(date)
 
   const effects = transits.map((t) => t.effect)
   const dayRating = getDayRating(effects)

@@ -1,6 +1,8 @@
 import {
+  detectConfluenceThemes,
   mapPredictiveDomainToThemes,
   type ActiveScoredSignal,
+  type ConfluenceSignalSource,
   type PredictionTheme,
 } from '@/lib/astrology/confluence-detector';
 import { predictiveIntensityScore } from '@/lib/atmosphere/normalize';
@@ -9,9 +11,6 @@ import type {
   AtmospherePredictiveInput,
   AtmosphereTemporalInput,
 } from '@/lib/atmosphere/types';
-
-type AtmosphereSignalSource = ActiveScoredSignal['source'] | 'solar-arc' | 'profection';
-type AtmosphereSignal = Omit<ActiveScoredSignal, 'source'> & { source: AtmosphereSignalSource };
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
@@ -84,10 +83,10 @@ function buildSolarArcThemes(hit: {
 }
 
 function collectSourcesForTheme(
-  signals: AtmosphereSignal[],
+  signals: ActiveScoredSignal[],
   theme: PredictionTheme
-): Set<AtmosphereSignalSource> {
-  const sources = new Set<AtmosphereSignalSource>();
+): Set<ConfluenceSignalSource> {
+  const sources = new Set<ConfluenceSignalSource>();
   signals.forEach((signal) => {
     if (signal.themes.includes(theme)) {
       sources.add(signal.source);
@@ -96,47 +95,11 @@ function collectSourcesForTheme(
   return sources;
 }
 
-function detectAtmosphereConfluenceThemes(
-  signals: AtmosphereSignal[],
-  minimumSignals: number,
-): Array<{ theme: PredictionTheme; score: number; signalCount: number }> {
-  const grouped = new Map<PredictionTheme, AtmosphereSignal[]>();
-
-  for (const signal of signals) {
-    for (const theme of Array.from(new Set(signal.themes))) {
-      const current = grouped.get(theme) || [];
-      current.push(signal);
-      grouped.set(theme, current);
-    }
-  }
-
-  return Array.from(grouped.entries())
-    .map(([theme, themeSignals]) => {
-      const uniqueSignals = Array.from(
-        new Map(themeSignals.map((signal) => [signal.signalId, signal])).values(),
-      );
-      if (uniqueSignals.length < minimumSignals) return null;
-
-      const average =
-        uniqueSignals.reduce((total, signal) => total + signal.score, 0) / uniqueSignals.length;
-      const diversityBonus = new Set(uniqueSignals.map((signal) => signal.source)).size * 4;
-      return {
-        theme,
-        score: clamp(Math.round(average + diversityBonus), 0, 100),
-        signalCount: uniqueSignals.length,
-      };
-    })
-    .filter((theme): theme is { theme: PredictionTheme; score: number; signalCount: number } =>
-      Boolean(theme),
-    )
-    .sort((left, right) => right.score - left.score);
-}
-
 export function buildAtmosphereConfluenceSignals(
   predictive?: AtmospherePredictiveInput | null,
   temporal?: AtmosphereTemporalInput | null
-): AtmosphereSignal[] {
-  const eventSignals: AtmosphereSignal[] = (predictive?.events || [])
+): ActiveScoredSignal[] {
+  const eventSignals: ActiveScoredSignal[] = (predictive?.events || [])
     .filter((event) => predictiveIntensityScore(event.scores?.intensity) >= 45)
     .map((event, index) => ({
       signalId: event.eventId || `transit-${index}`,
@@ -170,7 +133,7 @@ export function buildAtmosphereConfluenceSignals(
     (predictive?.progressedMoon?.emphasis || []).flatMap((domain) => mapPredictiveDomainToThemes(domain))
   );
 
-  const supplementalSignals: AtmosphereSignal[] = [];
+  const supplementalSignals: ActiveScoredSignal[] = [];
 
   if (lunar?.phase) {
     supplementalSignals.push({
@@ -237,7 +200,7 @@ export function computeAtmosphereConfluence(
     return { aligned: false, tripleHit: false, themes: [], signalCount: 0, sources: [] };
   }
 
-  const themes = detectAtmosphereConfluenceThemes(signals, 3);
+  const themes = detectConfluenceThemes(signals, 3);
   const topTheme = themes[0];
 
   if (!topTheme) {

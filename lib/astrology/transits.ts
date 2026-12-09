@@ -1,5 +1,6 @@
 import "server-only";
 import { PlanetPosition } from '@/types/astrology';
+import { getSweph } from '@/lib/sweph-runtime';
 
 const normalizeAngle = (deg: number): number => ((deg % 360) + 360) % 360;
 
@@ -94,22 +95,81 @@ export interface TransitMatch {
   shortDescription: string;
   description: string;
   tags?: string[];
+  retrograde?: boolean;
+  speed?: number;
 }
 
-// Function to safely get sweph at runtime
-function getSweph() {
-  try {
-    const s = require("sweph");
-    console.log("[transits.getSweph] ✓ sweph loaded successfully");
-    return s;
-  } catch (error) {
-    console.warn("[transits.getSweph] ✗ Cannot load sweph:", String(error).slice(0, 150));
-    return null;
+const PERSONAL_POINTS = new Set(['Sun', 'Moon', 'Mercury', 'Venus', 'Mars', 'Ascendant', 'Rising']);
+
+const PLANET_TAGS: Record<string, string[]> = {
+  Sun: ['identity', 'vitality'],
+  Moon: ['mood', 'daily rhythms'],
+  Mercury: ['communication', 'decisions'],
+  Venus: ['relationships', 'values'],
+  Mars: ['drive', 'initiative'],
+  Jupiter: ['growth', 'expansion'],
+  Saturn: ['structure', 'discipline', 'lesson'],
+  Uranus: ['disruption', 'breakthroughs'],
+  Neptune: ['intuition', 'release'],
+  Pluto: ['transformation', 'power'],
+};
+
+/**
+ * Lightweight enrichment tags for TransitMatch.
+ * Lunar-phase tags live here so the snapshot stays useful even when
+ * the UI prefers predictive.lunarTiming for the hero lunar read.
+ */
+export function buildTransitTags(params: {
+  transitingPlanet: string;
+  natalPlanet: string;
+  aspect: string;
+  orb: number;
+}): string[] {
+  const tags = new Set<string>();
+  const transiting = params.transitingPlanet;
+  const natal = params.natalPlanet;
+  const aspect = params.aspect;
+  const orb = params.orb;
+
+  if (orb < 1) tags.add('exact');
+  if (orb < 1.5 && (transiting === 'Moon' || natal === 'Moon')) tags.add('tight moon');
+
+  const moonSun =
+    (transiting === 'Moon' && natal === 'Sun') || (transiting === 'Sun' && natal === 'Moon');
+  if (moonSun) {
+    tags.add('lunar cycle');
+    if (aspect === 'Conjunction') {
+      tags.add('new beginnings');
+      tags.add('planting seeds');
+    } else if (aspect === 'Opposition') {
+      tags.add('culmination');
+      tags.add('illumination');
+    } else if (aspect === 'Square') {
+      tags.add('growth');
+    } else {
+      tags.add('releasing');
+    }
   }
+
+  for (const planet of [transiting, natal]) {
+    const extras = PLANET_TAGS[planet];
+    if (extras) extras.forEach((tag) => tags.add(tag));
+  }
+
+  return Array.from(tags);
+}
+
+function transitRank(match: TransitMatch): number {
+  let score = match.orb;
+  if (PERSONAL_POINTS.has(match.transitingPlanet) || PERSONAL_POINTS.has(match.natalPlanet)) {
+    score -= 1.25;
+  }
+  if (match.exact) score -= 0.75;
+  return score;
 }
 
 // Calculate planetary positions for a specific date/time using sweph
-const calculateCurrentPlanets = (asOfDate: Date = new Date()): PlanetPosition[] => {
+export const getTransitingPositions = (asOfDate: Date = new Date()): PlanetPosition[] => {
   const sweph = getSweph();
   if (!sweph) {
     console.warn("[transits] sweph not available, cannot calculate real transits");
@@ -166,6 +226,7 @@ const calculateCurrentPlanets = (asOfDate: Date = new Date()): PlanetPosition[] 
       const longitude = normalizeAngle(result.data[0]);
       const latitude = result.data[1];
       const distance = result.data[2];
+      const speed = typeof result.data[3] === 'number' ? result.data[3] : 0;
 
       // Get zodiac position
       const signs = [
@@ -182,6 +243,8 @@ const calculateCurrentPlanets = (asOfDate: Date = new Date()): PlanetPosition[] 
         longitude,
         latitude,
         distance,
+        speed,
+        retrograde: speed < 0,
         sign: signs[signIndex],
         degree,
         minute,
@@ -203,7 +266,7 @@ export const getTransitsForDate = (
   console.log(`[transits] Calculating transits vs natal chart for ${asOfDate.toISOString()}`);
   
   // Calculate where planets are RIGHT NOW
-  const currentPositions = calculateCurrentPlanets(asOfDate);
+  const currentPositions = getTransitingPositions(asOfDate);
   
   if (currentPositions.length === 0) {
     console.warn("[transits] No current positions calculated, cannot compute transits");
@@ -218,11 +281,11 @@ export const getTransitsForDate = (
 
   const aspects: TransitMatch[] = [];
   const major = [
-    { type: 'Conjunction', angle: 0, orb: 10 },
-    { type: 'Sextile', angle: 60, orb: 6 },
-    { type: 'Square', angle: 90, orb: 8 },
-    { type: 'Trine', angle: 120, orb: 8 },
-    { type: 'Opposition', angle: 180, orb: 10 },
+    { type: 'Conjunction', angle: 0, orb: 8 },
+    { type: 'Sextile', angle: 60, orb: 4 },
+    { type: 'Square', angle: 90, orb: 6 },
+    { type: 'Trine', angle: 120, orb: 6 },
+    { type: 'Opposition', angle: 180, orb: 8 },
   ];
 
   // Compare current (transiting) positions with natal positions
@@ -256,8 +319,16 @@ export const getTransitsForDate = (
             aspect: asp.type,
             orb: orbDiff,
             exact: orbDiff < 1,
+            retrograde: Boolean(trans.retrograde),
+            speed: trans.speed,
             shortDescription,
             description,
+            tags: buildTransitTags({
+              transitingPlanet: trans.name,
+              natalPlanet: natal.name,
+              aspect: asp.type,
+              orb: orbDiff,
+            }),
           };
           aspects.push(aspect);
           console.log(`[transits] Found: ${trans.name} ${asp.type} natal ${natal.name} (orb: ${orbDiff.toFixed(2)}°)`);
@@ -267,14 +338,17 @@ export const getTransitsForDate = (
     }
   }
 
+  aspects.sort((a, b) => transitRank(a) - transitRank(b));
   console.log(`[transits] Total transits found: ${aspects.length}`);
-
 
   return aspects;
 };
 
-export const getCurrentTransits = (natalPlanets: PlanetPosition[]): TransitMatch[] => {
-  return getTransitsForDate(natalPlanets, new Date());
+export const getCurrentTransits = (
+  natalPlanets: PlanetPosition[],
+  asOfDate: Date = new Date(),
+): TransitMatch[] => {
+  return getTransitsForDate(natalPlanets, asOfDate);
 };
 
 // getPlanetId and constants removed (no sweph)

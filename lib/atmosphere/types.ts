@@ -275,25 +275,6 @@ export interface AtmospherePredictiveInput {
   };
 }
 
-export interface AtmospherePressureWindowSource {
-  timezoneOffsetHours: number | null;
-  personaNeutral?: boolean;
-  explainability: ExplainabilityPacket;
-  calibrationProvenance?: {
-    feedbackCount: number;
-    strongestPlanet?: string;
-    strongestMultiplier?: number;
-    activePlanetModifiers: Array<{ planet: string; multiplier: number }>;
-  };
-  predictive: AtmospherePredictiveInput & {
-    generatedAt: string;
-    windowDays: number;
-    events: AtmospherePredictiveEventInput[];
-    lunarTiming: NonNullable<AtmospherePredictiveInput['lunarTiming']>;
-    progressedMoon: NonNullable<AtmospherePredictiveInput['progressedMoon']>;
-  };
-}
-
 export interface AtmosphereForecastInput {
   day_rating?: string;
   planetaryHighlights?: string[];

@@ -1,7 +1,13 @@
 // lib/personality/fusion.ts
 
 import { type MBTIType } from '@/shared/schema';
-import { computeMBTI, computeMBTIDual } from '@/lib/astrology/mbtiFusion';
+import {
+  computeMBTI,
+  computeMBTIDual,
+  computeMBTIDualReads,
+  type MbtiFusionOptions,
+} from '@/lib/astrology/mbtiFusion';
+import { isMbtiDebugEnabled } from '@/lib/debug';
 
 /**
  * Get MBTI type from birth chart using sophisticated astrological fusion
@@ -11,18 +17,13 @@ export function getMBTI(chart: any): MBTIType {
   try {
     // Use the sophisticated MBTI fusion engine (returns firmware)
     const result = computeMBTI(chart);
-    console.log('[getMBTI] MBTI result:', result.type, 'confidence:', result.confidence);
+    if (isMbtiDebugEnabled()) {
+      console.log('[getMBTI] MBTI result:', result.type, 'confidence:', result.confidence);
+    }
     return result.type as MBTIType;
   } catch (error) {
-    console.error('[getMBTI] Error computing MBTI, using fallback:', error);
-    // Fallback to simple logic if sophisticated engine fails
-    const e_i = ['Aries', 'Leo', 'Sagittarius', 'Gemini', 'Libra', 'Aquarius'].some(s => 
-      chart.ascendant?.sign?.includes(s) || chart.sun?.sign?.includes(s)
-    ) ? 'E' : 'I';
-    const n_s = 'N'; // Default to intuition for safety
-    const f_t = 'F'; // Default to feeling for safety  
-    const j_p = ['Capricorn', 'Aries', 'Cancer', 'Libra'].includes(chart.ascendant?.sign) ? 'J' : 'P';
-    return (e_i + n_s + f_t + j_p) as MBTIType;
+    console.error('[getMBTI] Error computing MBTI:', error);
+    throw error;
   }
 }
 
@@ -31,30 +32,33 @@ export function getMBTI(chart: any): MBTIType {
  * Returns both Hardware (mask) and Firmware (inner core) with confidence scores
  * Preferred for modern implementations
  */
-export function getMBTIDual(chart: any) {
+export function getMBTIDual(chart: any, options?: MbtiFusionOptions) {
   try {
-    const result = computeMBTIDual(chart);
-    console.log('[getMBTIDual] Hardware:', result.hardware.type, `(${result.hardware.confidence}%)`);
-    console.log('[getMBTIDual] Firmware:', result.firmware.type, `(${result.firmware.confidence}%)`);
-    console.log('[getMBTIDual] Final (with override):', result.type, `(${result.confidence}%)`);
+    const result = computeMBTIDual(chart, options);
+    if (isMbtiDebugEnabled()) {
+      console.log('[getMBTIDual] Hardware:', result.hardware.type, `(${result.hardware.confidence}%)`);
+      console.log('[getMBTIDual] Firmware:', result.firmware.type, `(${result.firmware.confidence}%)`);
+      console.log('[getMBTIDual] Core type:', result.type, `(${result.confidence}%)`);
+    }
     return result;
   } catch (error) {
-    console.error('[getMBTIDual] Error computing dual MBTI, using fallback:', error);
-    // Fallback: simple logic
-    const e_i = ['Aries', 'Leo', 'Sagittarius', 'Gemini', 'Libra', 'Aquarius'].some(s => 
-      chart.ascendant?.sign?.includes(s) || chart.sun?.sign?.includes(s)
-    ) ? 'E' : 'I';
-    const n_s = 'N';
-    const f_t = 'F';
-    const j_p = ['Capricorn', 'Aries', 'Cancer', 'Libra'].includes(chart.ascendant?.sign) ? 'J' : 'P';
-    const fallbackType = (e_i + n_s + f_t + j_p) as MBTIType;
-    
-    return {
-      hardware: { type: fallbackType, confidence: 50, breakdown: { e_i, s_n: n_s, t_f: f_t, j_p, reasoning: { extraversion: [], intuition: [], thinking: [], judging: [] } }, layer: 'hardware' as const },
-      firmware: { type: fallbackType, confidence: 50, breakdown: { e_i, s_n: n_s, t_f: f_t, j_p, reasoning: { extraversion: [], intuition: [], thinking: [], judging: [] } }, layer: 'firmware' as const },
-      type: fallbackType,
-      confidence: 50,
-    };
+    console.error('[getMBTIDual] Error computing dual MBTI:', error);
+    throw error;
+  }
+}
+
+/** Overlay-off and overlay-on Core from one natal. Mask is unchanged. */
+export function getMBTIDualReads(chart: any) {
+  try {
+    const result = computeMBTIDualReads(chart);
+    if (isMbtiDebugEnabled()) {
+      console.log('[getMBTIDualReads] Base Core:', result.base.firmware.type);
+      console.log('[getMBTIDualReads] Rx Core:', result.rx.firmware.type);
+    }
+    return result;
+  } catch (error) {
+    console.error('[getMBTIDualReads] Error computing dual MBTI reads:', error);
+    throw error;
   }
 }
 

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { calculateBirthChart } from '@/lib/engine';
 import { calculateBirthChart as calculateBirthChartFallback } from '@/lib/engine-fallback';
+import { chartSourceOf } from '@/lib/chart-provenance';
 import { getWeeklyWhispers } from '@/lib/astrology/weekly-whisper';
 import { BirthChartData } from '@/types/astrology';
 import { validateFeatureAccess } from '@/lib/subscription-validation';
@@ -23,7 +24,7 @@ export async function POST(request: Request) {
   
   try {
     const body = await request.json();
-    const { birthDate, birthTime, lat, lon } = body;
+    const { birthDate, birthTime, lat, lon, clientDate } = body;
     
     if (!birthDate || !birthTime) {
       return NextResponse.json(
@@ -52,13 +53,16 @@ export async function POST(request: Request) {
         lon || 0
       ) as BirthChartData;
     }
+    const source = chartSourceOf(natalChart);
 
-    // Generate weekly whispers
-    const weeklyForecast = getWeeklyWhispers(natalChart);
+    const weeklyForecast = getWeeklyWhispers(natalChart, {
+      clientDate: typeof clientDate === 'string' ? clientDate : undefined,
+    });
 
     console.log('[Weekly] Successfully generated weekly forecast');
     return NextResponse.json({
       success: true,
+      source,
       data: weeklyForecast
     });
   } catch (error) {

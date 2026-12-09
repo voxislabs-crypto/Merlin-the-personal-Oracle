@@ -4,6 +4,8 @@ import React from 'react';
 import { motion } from 'framer-motion';
 import ThumbsFeedback from './ThumbsFeedback';
 import type { DomainScore, ExplainabilityPacket } from '@/types/astrology';
+import { DomainScoreList } from '@/components/dashboard/DomainScoreList';
+import { METER_DEFINITIONS, READING_CONFIDENCE_LABEL } from '@/lib/atmosphere/score-labels';
 
 interface ChartInterpretationProps {
   summary: string;
@@ -74,8 +76,12 @@ export function ChartInterpretation({
   };
 
   const rankedDomains = [...(domainScores?.length ? domainScores : explainability?.domainScores || [])]
-    .sort((a, b) => b.pressure - a.pressure)
-    .slice(0, 3);
+    .filter((domain) => (domain.topDrivers?.length || 0) > 0 || domain.pressure >= 18 || (domain.opportunity ?? 0) >= 18)
+    .sort(
+      (a, b) =>
+        Math.max(b.pressure, b.opportunity ?? 0) - Math.max(a.pressure, a.opportunity ?? 0),
+    )
+    .slice(0, 6);
   const showSafety =
     (explainability?.globalPressure || 0) >= 75 ||
     Boolean(explainability?.safety?.grounding?.length) ||
@@ -129,7 +135,9 @@ export function ChartInterpretation({
           className="p-5 bg-slate-900/60 rounded-lg border border-cyan-500/25"
           variants={itemVariants}
         >
-          <h4 className="text-lg font-semibold text-cyan-200">Interpretation Confidence Context</h4>
+          <h4 className="text-lg font-semibold text-cyan-200" title={METER_DEFINITIONS.readingConfidence}>
+            {READING_CONFIDENCE_LABEL}
+          </h4>
           {insightLoading && !explainability ? (
             <p className="text-xs text-slate-300 mt-2">Calculating interpretation confidence drivers...</p>
           ) : null}
@@ -137,10 +145,10 @@ export function ChartInterpretation({
           {explainability ? (
             <div className="mt-2 space-y-2">
               <p className="text-sm text-slate-100">
-                Pressure context {explainability.globalPressure}/100 · Confidence {explainability.confidence}/100.
+                Symbolic intensity {explainability.globalPressure}/100 · {READING_CONFIDENCE_LABEL.toLowerCase()} {explainability.confidence}.
               </p>
-              <p className="text-xs text-slate-300">
-                This interpretation is directional and probabilistic rather than certain.
+              <p className="text-xs text-slate-300" title={METER_DEFINITIONS.readingConfidence}>
+                {METER_DEFINITIONS.readingConfidence}
               </p>
               {explainability.topDrivers?.length ? (
                 <p className="text-xs text-cyan-100">
@@ -151,13 +159,11 @@ export function ChartInterpretation({
           ) : null}
 
           {rankedDomains.length > 0 ? (
-            <div className="mt-3 grid grid-cols-1 md:grid-cols-3 gap-2">
-              {rankedDomains.map((domain) => (
-                <div key={domain.domain} className="rounded border border-slate-600/40 bg-slate-950/45 px-3 py-2">
-                  <p className="text-xs text-slate-200">{formatDomainLabel(domain.domain)}</p>
-                  <p className="text-xs text-slate-300 mt-1">Pressure {domain.pressure}/100 · Confidence {domain.confidence}/100</p>
-                </div>
-              ))}
+            <div className="mt-3">
+              <DomainScoreList
+                domains={rankedDomains}
+                fallbackDrivers={explainability?.topDrivers}
+              />
             </div>
           ) : null}
 
@@ -225,9 +231,3 @@ export function ChartInterpretation({
   );
 }
 
-function formatDomainLabel(domain: string): string {
-  return domain
-    .split('_')
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-    .join(' ');
-}

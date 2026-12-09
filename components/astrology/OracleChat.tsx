@@ -2,7 +2,7 @@
 
 import { useState, useRef, useEffect, useCallback } from 'react';
 import Link from 'next/link';
-import { Send, Loader2, ChevronDown, X, Volume2, VolumeX, Eye, Sparkles } from 'lucide-react';
+import { Send, Loader2, ChevronDown, X, Volume2, VolumeX, Eye, Sparkles, Mic, MicOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { motion, AnimatePresence } from 'framer-motion';
 import { VoiceAvatar } from '@/components/astrology/VoiceAvatar';
@@ -12,7 +12,23 @@ import type { BirthChartData } from '@/types/astrology';
 import { polishOracleOutput, type OracleTonePreset } from '@/lib/oracle-output';
 import { useOracleChatStream } from '@/hooks/useOracleChatStream';
 import type { OracleMode } from '@/lib/oracle-chat-client';
+import {
+  fetchOracleQuota,
+  OracleApiError,
+  type OracleQuotaSnapshot,
+} from '@/lib/oracle-chat-client';
 import { useOraclePreferences } from '@/hooks/useOraclePreferences';
+import { OracleRichText } from '@/components/astrology/OracleRichText';
+import { ORACLE_SEVERITY_SHELL, scoreOracleSeverity } from '@/lib/oracle-rich-text';
+import { useSpeechRecognition } from '@/hooks/useSpeechRecognition';
+import {
+  clearOracleChatMessages,
+  fromStoredOracleChatMessage,
+  loadOracleChatMessages,
+  saveOracleChatMessages,
+  toOracleConversationHistory,
+  toStoredOracleChatMessage,
+} from '@/lib/oracle-chat-memory';
 
 const MERLIN_PORTRAIT_IMAGE = '/merlin-portrait-chatgpt.png';
 
@@ -48,6 +64,8 @@ export function OracleChat({
   onClose,
 }: OracleChatProps) {
   const [messages, setMessages] = useState<Message[]>([]);
+  const [chatHistoryReady, setChatHistoryReady] = useState(false);
+  const skipNextChatPersistRef = useRef(false);
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [streamingContent, setStreamingContent] = useState('');
@@ -63,13 +81,59 @@ export function OracleChat({
   const [ancientLayer, setAncientLayer] = useState(false); // Ancient source weaving toggle
   const [identityPack, setIdentityPack] = useState<{ archetypeName?: string; patternSignature?: string; coreContradiction?: string } | null>(null);
   const [progression, setProgression] = useState<{ arcPath?: string; arcLevel?: number; arcXp?: number; interactionCount?: number } | null>(null);
+  const [oracleQuota, setOracleQuota] = useState<OracleQuotaSnapshot | null>(null);
   const preferencesSyncEnabled = Boolean(userId && userId !== 'anonymous');
   const { preferences, persistPreferences } = useOraclePreferences({ enabled: preferencesSyncEnabled });
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  /** Text already in the box when mic starts — speech appends after it */
+  const voiceBaseInputRef = useRef('');
   const { sendOracleMessage } = useOracleChatStream();
+  const freeQuotaExhausted =
+    oracleQuota?.limit != null && (oracleQuota.remaining ?? 0) <= 0;
+  const freeQuotaLabel =
+    oracleQuota?.limit != null
+      ? `${Math.max(0, oracleQuota.remaining ?? 0)} of ${oracleQuota.limit} free messages left today`
+      : null;
+
+  const handleVoiceTranscript = useCallback((transcript: string) => {
+    const base = voiceBaseInputRef.current.trim();
+    const spoken = transcript.trim();
+    if (!spoken) {
+      setInput(base);
+      return;
+    }
+    setInput(base ? `${base} ${spoken}` : spoken);
+  }, []);
+
+  const {
+    isListening,
+    isSupported: micSupported,
+    errorMessage: micError,
+    start: startListening,
+    stop: stopListening,
+  } = useSpeechRecognition({
+    onTranscript: handleVoiceTranscript,
+  });
+
+  const handleMicClick = useCallback(() => {
+    if (isLoading || freeQuotaExhausted) return;
+    if (isListening) {
+      stopListening();
+      return;
+    }
+    // Stop TTS playback so the mic has a clean channel
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current = null;
+      setIsSpeaking(false);
+      setPlayingMessageId(null);
+    }
+    voiceBaseInputRef.current = input;
+    startListening();
+  }, [freeQuotaExhausted, input, isListening, isLoading, startListening, stopListening]);
 
   // Check if user is near the bottom of the chat
   const checkIfNearBottom = useCallback(() => {
@@ -211,67 +275,116 @@ export function OracleChat({
     void persistPreferences({ clarityMode: next });
   };
 
-  // Fetch conversation history on mount
   useEffect(() => {
+    skipNextChatPersistRef.current = true;
+    const stored = loadOracleChatMessages(userId).map((row) => fromStoredOracleChatMessage(row));
+    setMessages(stored.length ? (stored as Message[]) : []);
+    setChatHistoryReady(true);
+
+    let cancelled = false;
     const fetchHistory = async () => {
       try {
         const response = await fetch(`/api/oracle-chat?userId=${userId}`);
-        if (response.ok) {
-          const data = await response.json();
-          const formattedMessages: Message[] = data.data.history.map(
-            (msg: any, idx: number) => ({
-              id: `${msg.role}-${idx}`,
-              role: msg.role,
-              content: msg.content,
-              timestamp: new Date(msg.timestamp),
-            })
-          );
-          setMessages(formattedMessages);
-        }
+        if (!response.ok || cancelled) return;
+        const data = await response.json();
+        const formattedMessages: Message[] = (data.data?.history || []).map(
+          (msg: { role: 'user' | 'assistant'; content: string; timestamp?: string }, idx: number) => ({
+            id: `${msg.role}-${idx}`,
+            role: msg.role,
+            content: msg.content,
+            timestamp: new Date(msg.timestamp || Date.now()),
+          })
+        );
+        if (!formattedMessages.length) return;
+        setMessages((prev) => (prev.length >= formattedMessages.length ? prev : formattedMessages));
       } catch (error) {
         console.error('Failed to load history:', error);
       }
     };
 
-    fetchHistory();
+    void fetchHistory();
+    return () => {
+      cancelled = true;
+    };
+  }, [userId]);
+
+  useEffect(() => {
+    if (!chatHistoryReady) return;
+    if (skipNextChatPersistRef.current) {
+      skipNextChatPersistRef.current = false;
+      return;
+    }
+    saveOracleChatMessages(
+      userId,
+      messages.map((message) => toStoredOracleChatMessage(message))
+    );
+  }, [chatHistoryReady, messages, userId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const quota = await fetchOracleQuota();
+      if (!cancelled && quota) setOracleQuota(quota);
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [userId]);
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!input.trim() || isLoading) return;
+    if (!input.trim() || isLoading || freeQuotaExhausted) return;
 
+    if (isListening) {
+      stopListening();
+    }
+
+    const questionText = input;
+    const priorHistory = toOracleConversationHistory(messages);
     const userMessage: Message = {
       id: `user-${Date.now()}`,
       role: 'user',
-      content: input,
+      content: questionText,
       timestamp: new Date(),
     };
 
     setMessages((prev: Message[]) => [...prev, userMessage]);
     setInput('');
+    voiceBaseInputRef.current = '';
     setIsLoading(true);
     setStreamingContent('');
     setIsNearBottom(true); // Force scroll on new user message
     scrollToBottom(true);
 
     try {
+      const snapshot = (birthChart as any)?.personalitySnapshot as
+        | { firmware?: string; hardware?: string; finalType?: string }
+        | undefined;
       const inferredMbtiType =
-        (birthChart as any)?.personalitySnapshot?.finalType ||
+        snapshot?.finalType ||
         (birthChart as any)?.mbti?.type ||
         undefined;
 
       const streamResult = await sendOracleMessage(
         {
-          question: input,
+          question: questionText,
           birthChart,
           progressedChart,
           userId,
           plainEnglish,
           mbtiType: inferredMbtiType,
+          dualPersonality: snapshot
+            ? {
+                core: snapshot.firmware,
+                mask: snapshot.hardware,
+                final: snapshot.finalType,
+              }
+            : undefined,
           tonePreset,
           oracleMode,
           includeLikelihood,
           ancientLayer,
+          conversationHistory: priorHistory,
         },
         (fullContent) => {
           setStreamingContent(fullContent);
@@ -303,13 +416,28 @@ export function OracleChat({
 
       setMessages((prev: Message[]) => [...prev, assistantMessage]);
       setStreamingContent('');
+
+      const nextQuota = await fetchOracleQuota();
+      if (nextQuota) setOracleQuota(nextQuota);
     } catch (error) {
       console.error('Chat error:', error);
+      if (error instanceof OracleApiError && error.quota) {
+        setOracleQuota(error.quota);
+      } else if (error instanceof OracleApiError && error.code === 'ORACLE_QUOTA_EXCEEDED') {
+        const nextQuota = await fetchOracleQuota();
+        if (nextQuota) setOracleQuota(nextQuota);
+      }
+
       const errorText = error instanceof Error ? error.message : 'Unknown error';
+      const isQuota =
+        error instanceof OracleApiError &&
+        (error.code === 'ORACLE_QUOTA_EXCEEDED' || error.code === 'ORACLE_AUTH_REQUIRED');
       const errorMessage: Message = {
         id: `error-${Date.now()}`,
         role: 'assistant',
-        content: `Merlin hit a disruption: ${errorText}. Check your API key and try again.`,
+        content: isQuota
+          ? errorText
+          : `Merlin hit a disruption: ${errorText}. Try again in a moment.`,
         timestamp: new Date(),
       };
       setMessages((prev: Message[]) => [...prev, errorMessage]);
@@ -324,6 +452,7 @@ export function OracleChat({
 
     try {
       await fetch(`/api/oracle-chat?userId=${userId}`, { method: 'DELETE' });
+      clearOracleChatMessages(userId);
       setMessages([]);
     } catch (error) {
       console.error('Failed to clear history:', error);
@@ -472,7 +601,11 @@ export function OracleChat({
             </motion.div>
           )}
 
-          {messages.map((msg: Message, idx: number) => (
+          {messages.map((msg: Message, idx: number) => {
+            const severity =
+              msg.role === 'assistant' ? scoreOracleSeverity(msg.content) : 'neutral';
+            const severityShell = ORACLE_SEVERITY_SHELL[severity];
+            return (
             <motion.div
               key={msg.id}
               initial={{ opacity: 0, y: 10 }}
@@ -484,12 +617,27 @@ export function OracleChat({
                 className={`max-w-2xl rounded-lg px-4 py-3 ${
                   msg.role === 'user'
                     ? 'bg-purple-600/40 text-purple-100 border border-purple-500/30'
-                    : 'bg-slate-800/50 text-slate-100 border border-purple-500/20'
+                    : severityShell.bubble
                 }`}
               >
+                {msg.role === 'assistant' && severityShell.label ? (
+                  <p
+                    className={`mb-1.5 text-[10px] font-bold uppercase tracking-[0.18em] ${severityShell.accent}`}
+                  >
+                    {severityShell.label}
+                  </p>
+                ) : null}
                 {/* Main message with TTS button */}
                 <div className="flex gap-3 items-start justify-between">
-                  <p className="text-sm leading-relaxed whitespace-pre-wrap flex-1">{msg.content}</p>
+                  {msg.role === 'assistant' ? (
+                    <p className={`text-sm leading-relaxed flex-1 ${severityShell.text}`}>
+                      <OracleRichText text={msg.content} />
+                    </p>
+                  ) : (
+                    <p className="text-sm leading-relaxed whitespace-pre-wrap flex-1">
+                      {msg.content}
+                    </p>
+                  )}
                   
                   {/* TTS Button - only for assistant messages */}
                   {msg.role === 'assistant' && (
@@ -528,19 +676,22 @@ export function OracleChat({
                   </motion.div>
                 )}
 
-                {/* Tactics */}
+                {/* Tactics — full sentences only (extraction fixed server-side) */}
                 {msg.tactics && msg.tactics.length > 0 && (
                   <motion.div
                     initial={{ opacity: 0, height: 0 }}
                     animate={{ opacity: 1, height: 'auto' }}
                     className="mt-3 pt-3 border-t border-purple-500/20"
                   >
-                    <p className="text-xs font-semibold text-purple-300 mb-2">⚡ Tactical Moves:</p>
-                    <ul className="space-y-1 text-xs text-purple-200">
+                    <p className="mb-2 text-xs font-semibold text-purple-300">Today&apos;s moves</p>
+                    <ul className="space-y-1.5 text-xs text-purple-100">
                       {msg.tactics.map((tactic: string, i: number) => (
-                        <li key={i} className="flex gap-2">
-                          <span className="text-purple-400">→</span>
-                          <span>{tactic}</span>
+                        <li
+                          key={i}
+                          className="flex gap-2 rounded-md border border-purple-500/20 bg-purple-950/30 px-2 py-1.5"
+                        >
+                          <span className="shrink-0 text-purple-400">→</span>
+                          <span className="leading-relaxed">{tactic}</span>
                         </li>
                       ))}
                     </ul>
@@ -625,7 +776,8 @@ export function OracleChat({
                 </p>
               </div>
             </motion.div>
-          ))}
+            );
+          })}
 
           {/* Streaming content */}
           {streamingContent && (
@@ -634,12 +786,24 @@ export function OracleChat({
               animate={{ opacity: 1, y: 0 }}
               className="flex justify-start"
             >
-              <div className="max-w-2xl rounded-lg px-4 py-3 bg-slate-800/50 text-slate-100 border border-purple-500/20">
-                <p className="text-sm leading-relaxed whitespace-pre-wrap">
-                  {streamingContent}
-                  <span className="animate-pulse">▌</span>
-                </p>
-              </div>
+              {(() => {
+                const streamSeverity = scoreOracleSeverity(streamingContent);
+                const streamShell = ORACLE_SEVERITY_SHELL[streamSeverity];
+                return (
+                  <div className={`max-w-2xl rounded-lg px-4 py-3 ${streamShell.bubble}`}>
+                    {streamShell.label ? (
+                      <p
+                        className={`mb-1.5 text-[10px] font-bold uppercase tracking-[0.18em] ${streamShell.accent}`}
+                      >
+                        {streamShell.label}
+                      </p>
+                    ) : null}
+                    <p className={`text-sm leading-relaxed ${streamShell.text}`}>
+                      <OracleRichText text={streamingContent} streaming />
+                    </p>
+                  </div>
+                );
+              })()}
             </motion.div>
           )}
 
@@ -681,21 +845,80 @@ export function OracleChat({
 
       {/* Input */}
       <div className="border-t border-purple-500/20 bg-slate-900/50 backdrop-blur p-4 space-y-2">
+        {freeQuotaLabel ? (
+          <div
+            className={`rounded-lg border px-3 py-2 text-xs ${
+              freeQuotaExhausted
+                ? 'border-amber-400/40 bg-amber-500/10 text-amber-100'
+                : 'border-purple-500/25 bg-purple-950/40 text-purple-200'
+            }`}
+          >
+            {freeQuotaExhausted ? (
+              <span>
+                Free Oracle limit reached for today.{' '}
+                <Link
+                  href="/checkout-subscription"
+                  className="font-semibold text-amber-200 underline-offset-2 hover:underline"
+                >
+                  Upgrade for unlimited
+                </Link>
+                {' '}or try again tomorrow.
+              </span>
+            ) : (
+              <span>{freeQuotaLabel}</span>
+            )}
+          </div>
+        ) : null}
+        {micError ? (
+          <p className="text-[11px] text-rose-300/90" role="status">
+            {micError}
+          </p>
+        ) : isListening ? (
+          <p className="text-[11px] text-purple-300/90" role="status">
+            Listening… tap the mic when you&apos;re done
+          </p>
+        ) : null}
         <form onSubmit={handleSubmit} className="flex gap-2">
           <input
             ref={inputRef}
             type="text"
             value={input}
             onChange={(e: React.ChangeEvent<HTMLInputElement>) => setInput(e.target.value)}
-            placeholder="Ask your question..."
-            disabled={isLoading}
+            placeholder={
+              freeQuotaExhausted
+                ? 'Daily free limit reached'
+                : isListening
+                  ? 'Listening…'
+                  : 'Ask your question...'
+            }
+            disabled={isLoading || freeQuotaExhausted}
             className="flex-1 bg-slate-800/50 border border-purple-500/30 rounded-lg px-4 py-2 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-purple-500/60 disabled:opacity-50"
+            aria-label="Message Merlin"
           />
+          {micSupported ? (
+            <Button
+              type="button"
+              onClick={handleMicClick}
+              disabled={isLoading || freeQuotaExhausted}
+              className={
+                isListening
+                  ? 'bg-rose-600 hover:bg-rose-500 text-white animate-pulse'
+                  : 'bg-slate-700 hover:bg-slate-600 text-slate-100 border border-purple-500/30'
+              }
+              size="sm"
+              title={isListening ? 'Stop listening' : 'Speak to Merlin'}
+              aria-label={isListening ? 'Stop listening' : 'Speak to Merlin'}
+              aria-pressed={isListening}
+            >
+              {isListening ? <MicOff size={16} /> : <Mic size={16} />}
+            </Button>
+          ) : null}
           <Button
             type="submit"
-            disabled={!input.trim() || isLoading}
+            disabled={!input.trim() || isLoading || freeQuotaExhausted}
             className="bg-purple-600 hover:bg-purple-700 text-white"
             size="sm"
+            aria-label="Send message"
           >
             {isLoading ? <Loader2 size={16} className="animate-spin" /> : <Send size={16} />}
           </Button>

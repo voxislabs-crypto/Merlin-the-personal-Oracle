@@ -6,6 +6,7 @@
 
 import { toJulianDay, getPlanetPositions } from '../swiss-ephemeris-core';
 import type { PlanetPositions } from '../swiss-ephemeris-core';
+import { findSolarArcPeakMarkers } from '@/lib/astrology/solar-arc';
 import { PlanetPosition } from '@/types/astrology';
 
 export interface TimelineStrike {
@@ -21,10 +22,12 @@ export interface TimelineStrike {
   oneLiner: string;
   intensity: 'strike' | 'burn' | 'shift'; // strike = life-changing, burn = intense, shift = notable
   raw: string; // Raw aspect notation like "Saturn square Sun"
+  source?: 'transit' | 'solar-arc';
 }
 
 export interface LifeTimeline {
   events: TimelineStrike[];
+  solarArcPeaks: TimelineStrike[];
   birthYear: number;
   currentAge: number;
   birthDate: string;
@@ -266,10 +269,44 @@ export async function buildLifeTimeline(
     return intensityOrder[b.intensity] - intensityOrder[a.intensity];
   });
 
-  console.log(`[Life Timeline] Found ${majorHitsOnly.length} major events (filtered from ${allStrikes.length} total transits)`);
+  const ascendant = natalChart.find((planet) => planet.name.toLowerCase() === 'ascendant');
+  const midheaven = natalChart.find((planet) => planet.name.toLowerCase() === 'midheaven');
+  const solarArcPeaks = findSolarArcPeakMarkers({
+    natalPlanets: natalChart.filter(
+      (planet) => !['ascendant', 'midheaven'].includes(planet.name.toLowerCase())
+    ),
+    birthYear,
+    ascendantLongitude: ascendant?.longitude,
+    mcLongitude: midheaven?.longitude,
+  }).map((peak) => ({
+    id: peak.id,
+    year: peak.year,
+    age: Math.round(peak.age),
+    month: 7,
+    transitingPlanet: peak.directedPlanet.toLowerCase(),
+    natalPlanet: peak.natalPlanet.toLowerCase(),
+    aspect: peak.aspect.toLowerCase(),
+    orb: peak.orb,
+    exactDate: `${peak.year}-07-01`,
+    oneLiner: peak.oneLiner,
+    intensity: peak.orb <= 0.15 ? 'strike' as const : 'shift' as const,
+    raw: `SA ${peak.directedPlanet} ${peak.aspect} ${peak.natalPlanet}`,
+    source: 'solar-arc' as const,
+  }));
+
+  const mergedEvents = [...majorHitsOnly, ...solarArcPeaks].sort((left, right) => {
+    if (left.year !== right.year) return left.year - right.year;
+    const intensityOrder = { strike: 3, burn: 2, shift: 1 };
+    return intensityOrder[right.intensity] - intensityOrder[left.intensity];
+  });
+
+  console.log(
+    `[Life Timeline] Found ${majorHitsOnly.length} transit events and ${solarArcPeaks.length} solar arc peaks`
+  );
 
   return {
-    events: majorHitsOnly,
+    events: mergedEvents,
+    solarArcPeaks,
     birthYear,
     currentAge,
     birthDate

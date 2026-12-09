@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { prisma } from '@/lib/prisma';
+import { isPrismaStoreUnavailableError } from '@/lib/prisma-errors';
 
 export type PatternKey =
   | 'avoidance_loop'
@@ -66,25 +67,90 @@ export async function logInteractionEvent(params: {
   feedbackSignal?: string;
   metadata?: Record<string, unknown>;
 }) {
-  return prisma.userInteractionEvent.create({
-    data: {
-      userId: params.userId,
-      type: params.type,
-      content: params.content,
-      detectedPattern: params.detectedPattern,
-      confidence: params.confidence,
-      feedbackSignal: params.feedbackSignal,
-      metadataJson: params.metadata ? JSON.stringify(params.metadata) : undefined,
-    },
-  });
+  try {
+    return await prisma.userInteractionEvent.create({
+      data: {
+        userId: params.userId,
+        type: params.type,
+        content: params.content,
+        detectedPattern: params.detectedPattern,
+        confidence: params.confidence,
+        feedbackSignal: params.feedbackSignal,
+        metadataJson: params.metadata ? JSON.stringify(params.metadata) : undefined,
+      },
+    });
+  } catch (error) {
+    // Never throw — prophecy / dashboard analytics must not 500 when DB is down.
+    console.warn(
+      '[PatternMirror] Skipped interaction log (DB unavailable or write failed).',
+      error instanceof Error ? error.message.slice(0, 160) : error
+    );
+    return null;
+  }
 }
 
-export async function getPatternMirror(userId: string) {
-  const events = await prisma.userInteractionEvent.findMany({
-    where: { userId },
-    orderBy: { createdAt: 'desc' },
-    take: 100,
-  });
+export type PatternMirrorTrend = {
+  pattern: string;
+  label: string;
+  count: number;
+  previousCount: number;
+  delta: number;
+  status: PatternTrendStatus;
+};
+
+export type PatternMirrorDominant = {
+  pattern: string;
+  label: string;
+  count: number;
+  trendStatus: PatternTrendStatus;
+  delta: number;
+  summary: string;
+};
+
+export type PatternMirrorTimelineItem = {
+  id: string;
+  type: string;
+  pattern: string | null;
+  label: string;
+  content: string | null;
+  createdAt: string;
+  feedbackSignal: string | null;
+};
+
+export type PatternMirrorResult = {
+  dominant: PatternMirrorDominant | null;
+  mirrorInsight: MirrorInsight | null;
+  frequency: Array<{ pattern: string; label: string; count: number }>;
+  recentTimeline: PatternMirrorTimelineItem[];
+  trends: PatternMirrorTrend[];
+  totalEvents: number;
+};
+
+const EMPTY_MIRROR: PatternMirrorResult = {
+  dominant: null,
+  mirrorInsight: null,
+  frequency: [],
+  recentTimeline: [],
+  trends: [],
+  totalEvents: 0,
+};
+
+export async function getPatternMirror(userId: string): Promise<PatternMirrorResult> {
+  let events;
+
+  try {
+    events = await prisma.userInteractionEvent.findMany({
+      where: { userId },
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+    });
+  } catch (error) {
+    if (isPrismaStoreUnavailableError(error)) {
+      console.warn('[PatternMirror] Database unavailable; empty mirror.');
+      return EMPTY_MIRROR;
+    }
+    throw error;
+  }
 
   const patternEvents = events.filter((event) => event.detectedPattern);
   const counts = new Map<string, number>();

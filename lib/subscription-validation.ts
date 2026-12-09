@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { auth, clerkClient } from '@clerk/nextjs/server';
 import Stripe from 'stripe';
+import { isLifetimeGrantedUser } from '@/lib/premium-grants';
 import { resolveTierFromMetadata } from '@/lib/subscription-tier';
 
 /**
@@ -9,6 +10,7 @@ import { resolveTierFromMetadata } from '@/lib/subscription-tier';
  */
 export interface TierFeatures {
   canCalculateChart: boolean;
+  /** Daily life-weather / atmosphere (Today sample on free; full on paid). */
   canAccessForecast: boolean;
   canAccessTransits: boolean;
   canAccessInterpretations: boolean;
@@ -18,6 +20,8 @@ export interface TierFeatures {
   canAccessGrokNarrative: boolean;
   canAccessSoulReading: boolean;
   canAccessSynastry: boolean;
+  /** Multi-day storm radar / horizon — paid only. */
+  canAccessStorms: boolean;
   maxChartsPerDay: number;
   maxChartsTotal: number;
 }
@@ -27,6 +31,28 @@ export type SubscriptionTier = 'free' | 'trial' | 'monthly' | 'lifetime';
 const stripe = process.env.STRIPE_SECRET_KEY ? new Stripe(process.env.STRIPE_SECRET_KEY) : null;
 
 const ACTIVE_STRIPE_STATUSES = new Set(['trialing', 'active', 'past_due', 'unpaid', 'paused']);
+const TIER_CACHE_TTL_MS = 5 * 60 * 1000;
+const tierCache = new Map<string, { tier: SubscriptionTier; expiresAt: number }>();
+
+function getCachedTier(userId: string): SubscriptionTier | null {
+  const cached = tierCache.get(userId);
+  if (!cached || cached.expiresAt <= Date.now()) {
+    return null;
+  }
+  return cached.tier;
+}
+
+function setCachedTier(userId: string, tier: SubscriptionTier): void {
+  tierCache.set(userId, { tier, expiresAt: Date.now() + TIER_CACHE_TTL_MS });
+}
+
+export function clearTierCache(userId?: string): void {
+  if (userId) {
+    tierCache.delete(userId);
+    return;
+  }
+  tierCache.clear();
+}
 
 function getPrimaryEmail(user: {
   emailAddresses?: Array<{ id: string; emailAddress: string }>;
@@ -64,18 +90,24 @@ async function inferTierFromStripeByEmail(email: string): Promise<SubscriptionTi
 }
 
 export const TIER_FEATURES: Record<SubscriptionTier, TierFeatures> = {
+  /**
+   * Freemium peek: chart + dual MBTI + limited Today weather.
+   * Paid keeps forecast depth, storm radar, timeline, full interpretations.
+   */
   free: {
     canCalculateChart: true,
-    canAccessForecast: false,
+    canAccessForecast: true,
     canAccessTransits: false,
     canAccessInterpretations: false,
     canAccessWeeklyForecast: false,
     canAccessLifeArc: false,
-    canAccessPersonality: false,
+    canAccessPersonality: true,
     canAccessGrokNarrative: false,
     canAccessSoulReading: false,
     canAccessSynastry: false,
-    maxChartsPerDay: 1,
+    canAccessStorms: false,
+    // Lifetime chart builds per account (enforced in /api/calculate-birth-chart).
+    maxChartsPerDay: 3,
     maxChartsTotal: 3,
   },
   trial: {
@@ -89,8 +121,9 @@ export const TIER_FEATURES: Record<SubscriptionTier, TierFeatures> = {
     canAccessGrokNarrative: true,
     canAccessSoulReading: true,
     canAccessSynastry: true,
-    maxChartsPerDay: 20,
-    maxChartsTotal: 100,
+    canAccessStorms: true,
+    maxChartsPerDay: 3,
+    maxChartsTotal: 3,
   },
   monthly: {
     canCalculateChart: true,
@@ -103,8 +136,9 @@ export const TIER_FEATURES: Record<SubscriptionTier, TierFeatures> = {
     canAccessGrokNarrative: true,
     canAccessSoulReading: true,
     canAccessSynastry: true,
-    maxChartsPerDay: 50,
-    maxChartsTotal: 9999,
+    canAccessStorms: true,
+    maxChartsPerDay: 3,
+    maxChartsTotal: 3,
   },
   lifetime: {
     canCalculateChart: true,
@@ -117,8 +151,9 @@ export const TIER_FEATURES: Record<SubscriptionTier, TierFeatures> = {
     canAccessGrokNarrative: true,
     canAccessSoulReading: true,
     canAccessSynastry: true,
-    maxChartsPerDay: 50,
-    maxChartsTotal: 9999,
+    canAccessStorms: true,
+    maxChartsPerDay: 3,
+    maxChartsTotal: 3,
   },
 };
 
@@ -128,7 +163,7 @@ export const TIER_FEATURES: Record<SubscriptionTier, TierFeatures> = {
  * Signed-in users without explicit metadata: free.
  */
 export async function getUserTier(): Promise<SubscriptionTier> {
-  const { userId } = await auth();
+  const { userId, sessionClaims } = await auth();
 
   if (!userId) {
     // Development: Allow access to test all features
@@ -137,53 +172,110 @@ export async function getUserTier(): Promise<SubscriptionTier> {
     return isDev ? 'trial' : 'free';
   }
 
-  const client = await clerkClient();
-  const user = await client.users.getUser(userId);
+  const cachedTier = getCachedTier(userId);
+  if (cachedTier) {
+    return cachedTier;
+  }
 
-  const serverUser = user as unknown as {
-    publicMetadata?: Record<string, unknown>;
-    privateMetadata?: Record<string, unknown>;
-    unsafeMetadata?: Record<string, unknown>;
-    emailAddresses?: Array<{ id: string; emailAddress: string }>;
-    primaryEmailAddressId?: string | null;
-  };
-
-  const metadataTier = resolveTierFromMetadata(
-    [serverUser.publicMetadata, serverUser.privateMetadata, serverUser.unsafeMetadata],
+  const claimsTier = resolveTierFromMetadata(
+    [
+      (sessionClaims?.publicMetadata as Record<string, unknown> | undefined) ?? undefined,
+      (sessionClaims?.metadata as Record<string, unknown> | undefined) ?? undefined,
+      sessionClaims as Record<string, unknown> | undefined,
+    ],
     'free'
   );
 
-  if (metadataTier !== 'free') {
-    return metadataTier;
+  if (claimsTier !== 'free') {
+    setCachedTier(userId, claimsTier);
+    return claimsTier;
   }
 
-  const email = getPrimaryEmail(serverUser);
-  if (!email) {
-    return metadataTier;
+  const emailFromClaims =
+    typeof sessionClaims?.email === 'string'
+      ? sessionClaims.email
+      : typeof sessionClaims?.primary_email_address === 'string'
+        ? sessionClaims.primary_email_address
+        : null;
+
+  if (isLifetimeGrantedUser(userId, emailFromClaims)) {
+    setCachedTier(userId, 'lifetime');
+    return 'lifetime';
+  }
+
+  if (process.env.NODE_ENV === 'development') {
+    setCachedTier(userId, 'trial');
+    return 'trial';
   }
 
   try {
-    const stripeTier = await inferTierFromStripeByEmail(email);
-    if (!stripeTier) {
+    const client = await clerkClient();
+    const user = await client.users.getUser(userId);
+
+    const serverUser = user as unknown as {
+      publicMetadata?: Record<string, unknown>;
+      privateMetadata?: Record<string, unknown>;
+      unsafeMetadata?: Record<string, unknown>;
+      emailAddresses?: Array<{ id: string; emailAddress: string }>;
+      primaryEmailAddressId?: string | null;
+    };
+
+    const email = getPrimaryEmail(serverUser);
+
+    if (isLifetimeGrantedUser(userId, email)) {
+      setCachedTier(userId, 'lifetime');
+      return 'lifetime';
+    }
+
+    const metadataTier = resolveTierFromMetadata(
+      [serverUser.publicMetadata, serverUser.privateMetadata, serverUser.unsafeMetadata],
+      'free'
+    );
+
+    if (metadataTier !== 'free') {
+      setCachedTier(userId, metadataTier);
       return metadataTier;
     }
 
-    // Backfill Clerk metadata to avoid repeated Stripe lookups on every request.
-    const mergedPublicMetadata = {
-      ...(serverUser.publicMetadata || {}),
-      tier: stripeTier,
-      subscriptionStatus: stripeTier === 'lifetime' ? 'lifetime' : 'active',
-      tierSyncedFromStripeAt: Math.floor(Date.now() / 1000),
-    };
+    if (!email) {
+      setCachedTier(userId, metadataTier);
+      return metadataTier;
+    }
 
-    await client.users.updateUser(userId, {
-      publicMetadata: mergedPublicMetadata,
-    });
+    try {
+      const stripeTier = await inferTierFromStripeByEmail(email);
+      if (!stripeTier) {
+        setCachedTier(userId, metadataTier);
+        return metadataTier;
+      }
 
-    return stripeTier;
+      // Backfill Clerk metadata to avoid repeated Stripe lookups on every request.
+      const mergedPublicMetadata = {
+        ...(serverUser.publicMetadata || {}),
+        tier: stripeTier,
+        subscriptionStatus: stripeTier === 'lifetime' ? 'lifetime' : 'active',
+        tierSyncedFromStripeAt: Math.floor(Date.now() / 1000),
+      };
+
+      await client.users.updateUser(userId, {
+        publicMetadata: mergedPublicMetadata,
+      });
+
+      setCachedTier(userId, stripeTier);
+      return stripeTier;
+    } catch (error) {
+      console.warn('[Subscription] Stripe fallback tier check failed:', error);
+      setCachedTier(userId, metadataTier);
+      return metadataTier;
+    }
   } catch (error) {
-    console.warn('[Subscription] Stripe fallback tier check failed:', error);
-    return metadataTier;
+    console.warn('[Subscription] Clerk tier lookup failed:', error);
+    if (isLifetimeGrantedUser(userId, emailFromClaims)) {
+      setCachedTier(userId, 'lifetime');
+      return 'lifetime';
+    }
+    setCachedTier(userId, 'free');
+    return 'free';
   }
 }
 
