@@ -81,6 +81,7 @@ export function usePressureWindow() {
       options?: Pick<PressureWindowOptions, 'windowDays'>,
     ): Promise<PressureWindowData | null> => {
       setPersonaNeutralLoading(true);
+      setPersonaNeutralPressureWindow(null);
       setPersonaNeutralError(null);
       try {
         const data = await requestPressureWindow(birthData, options, true);

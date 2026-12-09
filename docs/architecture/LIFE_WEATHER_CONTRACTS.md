@@ -2,14 +2,16 @@
 
 **Phase:** 2B
 **Integration branch:** `merlin/personal-oracle-integration`
-**Status:** Stage 3 — typed source adapters and persona-neutral pressure; Oracle/dashboard wiring remains
+**Status:** Stage 4 — deterministic four-slot composer and additive dashboard integration
 
 ## Contract boundary
 
 Life Weather is a deterministic calculation layer between the existing
 pressure/forecast services and the four-slot Today Oracle. Its input is
 structured evidence; its output is a typed score packet. It does not call an
-LLM, persist data, or reinterpret a missing value as favorable weather.
+LLM, persist score packets, or reinterpret a missing value as favorable
+weather. Only the optional move-continuity value is stored in browser-local
+storage.
 
 The current definitions are in `lib/atmosphere/types.ts` and the scorer is
 `lib/atmosphere/life-risk.ts`.
@@ -101,20 +103,54 @@ Mask. Personality is applied only in the later explanation/navigation layer.
   dashboard streak entry (`Auto check-in from dashboard streak refresh.`) is
   synthetic and is excluded; absent real input stays absent.
 
-## Stage 1–3 verification and remaining work
+## Stage 4 deterministic Oracle
+
+`lib/atmosphere/today-oracle/compose.ts` composes the packet and adapted source
+context into four ordered slots: **What → Why me → How to ride it → Today's
+move**. The composer uses only current transit facts, date-active neutral
+predictive events, same-day dated storm facts, the Life Risk packet, and
+separately supplied chart/Core/Mask context. It contains no LLM call,
+generated-copy repair, or database access.
+
+- Evidence is normalized to transit keys, matched to current packet windows and
+  scored domains, and ranked deterministically. Soft/hard aspects and explicit
+  domain valence provide conservative fallbacks when a packet has no matching
+  window.
+- Supportive, challenging, and mixed signals remain distinguishable. The
+  composer considers multiple evidence items and domains; a missing or weak
+  fact produces an explicit unscored/no-intervention result rather than a
+  favorable-weather claim.
+- Core and Mask can shape only the personal explanation and action phrasing.
+  The same-sky regression test verifies the Life Risk scores and evidence stay
+  identical when those profiles differ.
+- Carryover is browser-local and user-scoped. A prior move is continued only
+  when its same transit fact is still present in the current evidence and its
+  theme remains close to the leading theme; an ended or absent fact cannot
+  carry over merely because the calendar day changed.
+- The dashboard adds a separate deterministic card beneath the existing Daily
+  Oracle Pulse. It uses chart-bound source snapshots to prevent stale data from
+  a prior chart from entering the composer. Missing persona-neutral pressure
+  is surfaced as an error instead of being presented as a completed reading.
+- Theme/action mappings are a bounded rule table, not a complete astrology
+  interpretation system. Unmapped points use a general theme; the heuristic
+  scores are not probabilities, and no LLM repairs unsupported mappings.
+
+## Stage 1–4 verification and remaining work
 
 - `tests/atmosphere/life-risk.test.ts`: 9 focused cases pass.
-- `tests/atmosphere` focused suites: 37 tests pass.
-- `npx tsc --noEmit`: passes.
-- Targeted ESLint passes with `ESLINT_USE_FLAT_CONFIG=false` for the
-  repository's legacy `.eslintrc.json`.
+- `tests/atmosphere`: 47 focused tests pass, including Oracle regressions for
+  supportive, challenging, mixed, multi-domain, dated storm facts, carryover,
+  no-intervention, weak evidence, unmapped points, and same-sky/different-Core/Mask.
+- `npx tsc --noEmit --incremental false`: passes.
+- Targeted ESLint passes with `ESLINT_USE_FLAT_CONFIG=false` for the changed
+  source and test files using the repository's legacy `.eslintrc.json`.
 - The packet computation and adapters add no persistence, fetch, server-only
   imports, or LLM dependencies; pass an explicit date for reproducible scoring.
+- Move continuity uses the existing browser local-storage mechanism only; no
+  database, schema, migration, or new server persistence was added.
 - Confluence scoring supports the candidate's solar-arc and profection source
   types locally. The current shared confluence detector remains unchanged.
-- `assembleAtmosphereInput` and `adaptAtmosphereSources` define the typed
-  boundaries, but neither the four-slot engine nor the dashboard consumes
-  them yet.
 - Current baseline failures remain those recorded in
   `TEST_AND_VERIFICATION_REPORT.md`; stage results must be reported
   separately from them.
+- Deployment, merge, database changes, and scope expansion remain unperformed.

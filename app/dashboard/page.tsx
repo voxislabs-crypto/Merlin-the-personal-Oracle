@@ -19,17 +19,18 @@ import { MerlinAudioPlayer } from '@/components/astrology/MerlinAudioPlayer';
 import { IdentityPatternCard } from '@/components/astrology/IdentityPatternCard';
 import { ProgressPathCard } from '@/components/astrology/ProgressPathCard';
 import { DailyOraclePulse } from '@/components/astrology/DailyOraclePulse';
+import { TodayOracleCard } from '@/components/astrology/TodayOracleCard';
 import { PatternMirrorPanel } from '@/components/astrology/PatternMirrorPanel';
 import QuestLog from '@/components/astrology/QuestLog';
 import { DeepDivePanel } from '@/components/DeepDivePanel';
 import { useInterpretations } from '@/hooks/useInterpretations';
-import { useForecast } from '@/hooks/useForecast';
-import { useTransits } from '@/hooks/useTransits';
-import { usePressureWindow } from '@/hooks/usePressureWindow';
+import { useForecast, type DailyForecast as DailyForecastData } from '@/hooks/useForecast';
+import { useTransits, type TransitData } from '@/hooks/useTransits';
+import { usePressureWindow, type PressureWindowData } from '@/hooks/usePressureWindow';
 import { useDomainForecast } from '@/hooks/useDomainForecast';
 import { useLifeArc } from '@/hooks/useLifeArc';
 import { useWeeklyForecast } from '@/hooks/useWeeklyForecast';
-import { useStorms } from '@/hooks/useStorms';
+import { useStorms, type StormsReport } from '@/hooks/useStorms';
 import { useCheckins } from '@/hooks/useCheckins';
 import { usePersonality } from '@/hooks/usePersonality';
 import { useProphecy, type ProphecyEra, type ProphecyStyle } from '@/hooks/useProphecy';
@@ -58,6 +59,15 @@ import {
 import { getMBTITypeDescription, applyMBTIOverlay } from '@/lib/mbti-overlay';
 import { globalAudioManager } from '@/lib/global-audio-manager';
 import { resolveTierFromMetadata, type SubscriptionTier } from '@/lib/subscription-tier';
+import {
+  adaptAtmosphereSources,
+  composeTodayOracle,
+  computeAtmosphere,
+  readTodayMoveMemory,
+  writeTodayMoveMemory,
+} from '@/lib/atmosphere';
+import type { TodayOracleBrief } from '@/lib/atmosphere/today-oracle/types';
+import { getLocalCalendarDate } from '@/lib/datetime/local-calendar';
 
 const STORAGE_KEY = 'merlin_chart_data';
 const STORAGE_BIRTH_KEY = 'merlin_birth_data';
@@ -84,6 +94,14 @@ type ClientFeatureFlags = {
   premiumInsights: boolean;
   persistenceEnabled: boolean;
 };
+
+interface TodayOracleSourceSnapshot {
+  chart: BirthChartData;
+  pressureWindow: PressureWindowData | null;
+  forecast: DailyForecastData | null;
+  transits: TransitData | null;
+  storms: StormsReport | null;
+}
 
 function resolveClientTier(user: ReturnType<typeof useUser>['user']): ClientTier {
   if (!user) {
@@ -118,6 +136,10 @@ export default function UnifiedDashboard() {
   const { toast } = useToast();
   const [birthData, setBirthData] = useState<BirthData | null>(null);
   const [chartData, setChartData] = useState<BirthChartData | null>(null);
+  const [todayOracleSources, setTodayOracleSources] = useState<TodayOracleSourceSnapshot | null>(null);
+  const [todayOracleSourcesLoading, setTodayOracleSourcesLoading] = useState(false);
+  const [todayOracleBrief, setTodayOracleBrief] = useState<TodayOracleBrief | null>(null);
+  const [todayOracleError, setTodayOracleError] = useState<string | null>(null);
   const [wheelData, setWheelData] = useState<ChartData | null>(null);
   const [activeSection, setActiveSection] = useState<'wheel' | 'interpretation' | 'forecast' | 'transits' | 'lifearc' | 'personality' | 'stormradar'>('wheel');
   // Life Arc mode removed - now just raw timeline
@@ -135,6 +157,7 @@ export default function UnifiedDashboard() {
   const forecastSectionRef = useRef<HTMLDivElement | null>(null);
   const prophecySectionRef = useRef<HTMLDivElement | null>(null);
   const hasRestoredPersistedDataRef = useRef(false);
+  const todayOracleRequestIdRef = useRef(0);
   const [compactMode, setCompactMode] = useState(false);
   const [showDeepDive, setShowDeepDive] = useState(false);
   const [showWeeklyForecastPanel, setShowWeeklyForecastPanel] = useState(false);
@@ -198,6 +221,9 @@ export default function UnifiedDashboard() {
     loading: pressureWindowLoading,
     error: pressureWindowError,
     calculatePressureWindow,
+    personaNeutralLoading,
+    personaNeutralError,
+    calculatePersonaNeutralPressureWindow,
   } = usePressureWindow();
   const {
     forecast: domainForecast,
@@ -224,6 +250,49 @@ export default function UnifiedDashboard() {
     loadHistory,
     markHistoryFulfilled,
   } = useProphecy();
+
+  const requestTodayOracleSources = useCallback(
+    async (birth: BirthData, chart: BirthChartData) => {
+      const requestId = ++todayOracleRequestIdRef.current;
+      setTodayOracleSources(null);
+      setTodayOracleBrief(null);
+      setTodayOracleError(null);
+      setTodayOracleSourcesLoading(true);
+
+      if (!featureFlags.premiumInsights) {
+        setTodayOracleSourcesLoading(false);
+        return;
+      }
+
+      const [pressureResult, forecastResult, transitResult, stormResult] = await Promise.allSettled([
+        calculatePersonaNeutralPressureWindow(birth),
+        calculateForecast(birth),
+        calculateTransits(birth, { mbtiType: mbtiType || undefined, userId: userId || undefined }),
+        calculatePersonality(birth).then((mbti) => calculateStorms(birth, mbti ?? undefined)),
+      ]);
+
+      if (requestId !== todayOracleRequestIdRef.current) return;
+
+      setTodayOracleSources({
+        chart,
+        pressureWindow: pressureResult.status === 'fulfilled' ? pressureResult.value : null,
+        forecast: forecastResult.status === 'fulfilled' ? forecastResult.value : null,
+        transits: transitResult.status === 'fulfilled' ? transitResult.value : null,
+        storms: stormResult.status === 'fulfilled' ? stormResult.value : null,
+      });
+      setTodayOracleSourcesLoading(false);
+    },
+    [
+      calculateForecast,
+      calculatePersonaNeutralPressureWindow,
+      calculatePersonality,
+      calculateStorms,
+      calculateTransits,
+      featureFlags.premiumInsights,
+      mbtiType,
+      userId,
+    ],
+  );
   
   // Load interpretation mode from localStorage after mount to avoid hydration mismatch
   useEffect(() => {
@@ -816,15 +885,12 @@ export default function UnifiedDashboard() {
           midheaven: (chart as any).mc?.longitude ?? (chart as any).mc ?? (chart as any).midheaven ?? 0,
         };
         setWheelData(wheel);
+        void requestTodayOracleSources(birth, chart);
         
         // Recalculate all derived data (degrade gracefully when premium features are unavailable)
         Promise.allSettled([
           featureFlags.premiumInsights
             ? generateInterpretations(birth, interpretMode, { userId: userId || undefined, mbtiType: mbtiType || undefined })
-            : Promise.resolve(null),
-          featureFlags.premiumInsights ? calculateForecast(birth) : Promise.resolve(null),
-          featureFlags.premiumInsights
-            ? calculateTransits(birth, { mbtiType: mbtiType || undefined, userId: userId || undefined })
             : Promise.resolve(null),
           featureFlags.premiumInsights
             ? calculatePressureWindow(birth, { mbtiType: mbtiType || undefined, userId: userId || undefined })
@@ -834,11 +900,6 @@ export default function UnifiedDashboard() {
             : Promise.resolve(null),
           featureFlags.premiumInsights ? calculateLifeArc(birth, chart) : Promise.resolve(null),
           featureFlags.premiumInsights ? calculateWeeklyForecast(birth) : Promise.resolve(null),
-          featureFlags.premiumInsights
-            ? calculatePersonality(birth)
-                .then(mbti => calculateStorms(birth, mbti ?? undefined))
-                .catch(e => console.log('Personality unavailable:', e.message))
-            : Promise.resolve(null)
         ]).catch((e) => console.error('Error regenerating dashboard data:', e));
       }
     } catch (error) {
@@ -846,18 +907,15 @@ export default function UnifiedDashboard() {
     }
   }, [
     calculateDomainForecast,
-    calculateForecast,
     calculateLifeArc,
     calculatePressureWindow,
-    calculatePersonality,
-    calculateStorms,
-    calculateTransits,
     calculateWeeklyForecast,
     featureFlags.premiumInsights,
     generateInterpretations,
     interpretMode,
     isLoaded,
     mbtiType,
+    requestTodayOracleSources,
     user,
     userId,
   ]);
@@ -876,6 +934,7 @@ export default function UnifiedDashboard() {
 
     setBirthData(derived);
     setChartData(data);
+    void requestTodayOracleSources(derived, data);
 
     // Persist to localStorage
     try {
@@ -917,10 +976,6 @@ export default function UnifiedDashboard() {
       featureFlags.premiumInsights
         ? generateInterpretations(derived, interpretMode, { userId: userId || undefined, mbtiType: mbtiType || undefined })
         : Promise.resolve(null),
-      featureFlags.premiumInsights ? calculateForecast(derived) : Promise.resolve(null),
-      featureFlags.premiumInsights
-        ? calculateTransits(derived, { mbtiType: mbtiType || undefined, userId: userId || undefined })
-        : Promise.resolve(null),
       featureFlags.premiumInsights
         ? calculatePressureWindow(derived, { mbtiType: mbtiType || undefined, userId: userId || undefined })
         : Promise.resolve(null),
@@ -929,25 +984,111 @@ export default function UnifiedDashboard() {
         : Promise.resolve(null),
       featureFlags.premiumInsights ? calculateLifeArc(derived, data) : Promise.resolve(null),
       featureFlags.premiumInsights ? calculateWeeklyForecast(derived) : Promise.resolve(null),
-      featureFlags.premiumInsights
-        ? calculatePersonality(derived)
-            .then(mbti => calculateStorms(derived, mbti ?? undefined))
-            .catch(e => console.log('Personality unavailable:', e.message))
-        : Promise.resolve(null)
     ]).catch((e) => console.error('Error generating dashboard data:', e));
   }, [
     generateInterpretations,
     calculateDomainForecast,
-    calculateForecast,
-    calculateTransits,
     calculatePressureWindow,
     calculateLifeArc,
     calculateWeeklyForecast,
-    calculatePersonality,
-    calculateStorms,
     featureFlags.premiumInsights,
     interpretMode,
     mbtiType,
+    requestTodayOracleSources,
+    userId,
+  ]);
+
+  useEffect(() => {
+    if (!chartData || !birthData || !featureFlags.premiumInsights) {
+      setTodayOracleBrief(null);
+      setTodayOracleError(null);
+      return;
+    }
+
+    if (
+      todayOracleSourcesLoading ||
+      personaNeutralLoading ||
+      forecastLoading ||
+      transitsLoading ||
+      stormsLoading ||
+      personalityLoading ||
+      (featureFlags.persistenceEnabled && checkinHistoryLoading)
+    ) {
+      return;
+    }
+
+    if (!todayOracleSources || todayOracleSources.chart !== chartData) {
+      return;
+    }
+
+    if (!todayOracleSources.pressureWindow?.personaNeutral) {
+      setTodayOracleBrief(null);
+      setTodayOracleError(
+        personaNeutralError?.message ||
+          'Persona-neutral pressure data is unavailable; no deterministic score was computed.',
+      );
+      return;
+    }
+
+    const date = getLocalCalendarDate();
+    const adapted = adaptAtmosphereSources({
+      date,
+      pressureWindow: todayOracleSources.pressureWindow,
+      forecast: todayOracleSources.forecast
+        ? {
+            date: todayOracleSources.forecast.date,
+            summary: todayOracleSources.forecast.summary,
+            planetaryHighlights: todayOracleSources.forecast.planetaryHighlights,
+            moonPhase: todayOracleSources.forecast.moonPhase,
+            moonSign: todayOracleSources.forecast.moonSign,
+            day_rating: todayOracleSources.forecast.day_rating,
+          }
+        : null,
+      storms: todayOracleSources.storms?.storms || null,
+      transits: todayOracleSources.transits?.all || null,
+      checkins: checkinEntries,
+      chart: chartData,
+      personality: {
+        firmware: dualOverlay?.firmware || null,
+        hardware: dualOverlay?.hardware || null,
+      },
+    });
+    const packet = computeAtmosphere(adapted.input);
+    const brief = composeTodayOracle({
+      packet,
+      sources: adapted,
+      memory: readTodayMoveMemory(userId),
+    });
+
+    setTodayOracleBrief(brief);
+    setTodayOracleError(null);
+    if (brief.intervention !== 'none' && brief.leadFactKey) {
+      writeTodayMoveMemory(
+        {
+          date: brief.date,
+          themeId: brief.themeId,
+          factKey: brief.leadFactKey,
+          move: brief.move,
+        },
+        userId,
+      );
+    }
+  }, [
+    birthData,
+    chartData,
+    checkinEntries,
+    checkinHistoryLoading,
+    dualOverlay,
+    featureFlags.persistenceEnabled,
+    featureFlags.premiumInsights,
+    forecastLoading,
+    personaNeutralError,
+    personaNeutralLoading,
+    personalityLoading,
+    stormsLoading,
+    todayOracleSources,
+    todayOracleSourcesLoading,
+    transitsLoading,
     userId,
   ]);
 
@@ -2146,6 +2287,19 @@ export default function UnifiedDashboard() {
                         onTruthBomb={() => fetchDailyOracle(true)}
                         onFeedback={sendDailyOracleFeedback}
                       />
+                      {featureFlags.premiumInsights ? (
+                        <div className="mt-4">
+                          <TodayOracleCard
+                            brief={todayOracleBrief}
+                            loading={
+                              todayOracleSourcesLoading ||
+                              personaNeutralLoading ||
+                              (featureFlags.persistenceEnabled && checkinHistoryLoading)
+                            }
+                            error={todayOracleError}
+                          />
+                        </div>
+                      ) : null}
                     </div>
 
                     <div className="rounded-[1.4rem] border border-cyan-400/15 bg-cyan-950/10 p-4 backdrop-blur-sm">
@@ -2505,6 +2659,11 @@ export default function UnifiedDashboard() {
                     <h2 className="text-3xl font-bold text-amber-300">Your Birth Chart</h2>
                     <button
                       onClick={() => {
+                        todayOracleRequestIdRef.current += 1;
+                        setTodayOracleSources(null);
+                        setTodayOracleSourcesLoading(false);
+                        setTodayOracleBrief(null);
+                        setTodayOracleError(null);
                         setChartData(null);
                         setWheelData(null);
                         setBirthData(null);
