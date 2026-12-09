@@ -80,3 +80,6 @@ tsc-errors*.txt
 
 .vercel
 .env*
+
+# Local generated caches (TTS and other runtime artifacts)
+.cache/
