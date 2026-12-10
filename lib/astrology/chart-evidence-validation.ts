@@ -39,6 +39,88 @@ export interface HouseGeometryResult {
   reason?: string;
 }
 
+// Parameter names document the callback contract; core no-unused-vars misreads type positions.
+// eslint-disable-next-line no-unused-vars
+export type AspectPresence = (left: string, right: string, type: string) => boolean;
+
+export function kiteTopologyProblem(
+  planets: string[],
+  focalPlanet: string | undefined,
+  hasAspect: AspectPresence,
+): string | null {
+  const uniquePlanets = Array.from(new Set(planets));
+  if (
+    uniquePlanets.length !== planets.length ||
+    uniquePlanets.length !== 4 ||
+    !focalPlanet ||
+    !uniquePlanets.includes(focalPlanet)
+  ) {
+    return 'A Kite requires four planets and a focal planet in that set.';
+  }
+
+  const fourthPlanetCandidates = uniquePlanets.filter((candidate) => {
+    if (candidate === focalPlanet) return false;
+    const trineVertices = uniquePlanets.filter((planet) => planet !== candidate);
+    if (trineVertices.length !== 3 || !trineVertices.includes(focalPlanet)) return false;
+    const allTrineEdges = trineVertices.every((left, index) =>
+      trineVertices.slice(index + 1).every((right) => hasAspect(left, right, 'Trine')),
+    );
+    if (!allTrineEdges) return false;
+    const otherTrineVertices = trineVertices.filter((planet) => planet !== focalPlanet);
+    return (
+      otherTrineVertices.length === 2 &&
+      hasAspect(focalPlanet, candidate, 'Opposition') &&
+      otherTrineVertices.every((planet) => hasAspect(candidate, planet, 'Sextile'))
+    );
+  });
+
+  return fourthPlanetCandidates.length === 1
+    ? null
+    : 'A Kite requires a three-planet Grand Trine, an opposition from its focal vertex, and two sextiles to the fourth planet.';
+}
+
+export function mysticRectangleTopologyProblem(
+  planets: string[],
+  hasAspect: AspectPresence,
+): string | null {
+  const uniquePlanets = Array.from(new Set(planets));
+  if (uniquePlanets.length !== planets.length || uniquePlanets.length !== 4) {
+    return 'A Mystic Rectangle requires four distinct planets.';
+  }
+
+  const pairs: Array<[string, string]> = [];
+  for (let left = 0; left < uniquePlanets.length; left += 1) {
+    for (let right = left + 1; right < uniquePlanets.length; right += 1) {
+      pairs.push([uniquePlanets[left], uniquePlanets[right]]);
+    }
+  }
+  const pairKey = ([left, right]: [string, string]) => [left, right].sort().join('|');
+  const oppositionPairs = pairs.filter(([left, right]) => hasAspect(left, right, 'Opposition'));
+  const disjointOppositions =
+    oppositionPairs.length === 2 &&
+    new Set([...oppositionPairs[0], ...oppositionPairs[1]]).size === 4;
+  if (!disjointOppositions) {
+    return 'A Mystic Rectangle requires two disjoint oppositions with cross-edges forming an alternating trine/sextile cycle.';
+  }
+
+  const oppositionKeys = new Set(oppositionPairs.map(pairKey));
+  const crossEdges = pairs.filter(([left, right]) => !oppositionKeys.has(pairKey([left, right])));
+  const crossTrines = crossEdges.filter(([left, right]) => hasAspect(left, right, 'Trine'));
+  const crossSextiles = crossEdges.filter(([left, right]) => hasAspect(left, right, 'Sextile'));
+  const alternatingCycle =
+    crossTrines.length === 2 &&
+    crossSextiles.length === 2 &&
+    uniquePlanets.every(
+      (planet) =>
+        crossTrines.filter(([left, right]) => left === planet || right === planet).length === 1 &&
+        crossSextiles.filter(([left, right]) => left === planet || right === planet).length === 1,
+    );
+
+  return crossEdges.length === 4 && alternatingCycle
+    ? null
+    : 'A Mystic Rectangle requires two disjoint oppositions with cross-edges forming an alternating trine/sextile cycle.';
+}
+
 export function normalizeLongitude(longitude: number): number {
   return ((longitude % 360) + 360) % 360;
 }

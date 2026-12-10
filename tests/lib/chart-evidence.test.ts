@@ -5,7 +5,10 @@ import { getFixedStarAspectType, getFixedStarDefinition } from '@/lib/astrology/
 import {
   circularMidpoint,
   getMajorNatalAspect,
+  kiteTopologyProblem,
+  mysticRectangleTopologyProblem,
   zodiacCoordinates,
+  type AspectPresence,
 } from '@/lib/astrology/chart-evidence-validation';
 import type {
   Aspect,
@@ -109,6 +112,45 @@ function chartWithFacts(
     fixedStars: additions.fixedStars ?? [],
     karmic: additions.karmic ?? [],
   };
+}
+
+function patternFor(
+  type: AspectPattern['type'],
+  planets: string[],
+  focalPlanet?: string,
+): AspectPattern {
+  return {
+    type,
+    planets,
+    description: 'fixture',
+    strength: 0.8,
+    quality: 'complex',
+    ...(focalPlanet ? { focalPlanet } : {}),
+  };
+}
+
+function permutations<T>(items: T[]): T[][] {
+  if (items.length <= 1) return [items];
+  return items.flatMap((item, index) =>
+    permutations([...items.slice(0, index), ...items.slice(index + 1)]).map((rest) => [
+      item,
+      ...rest,
+    ]),
+  );
+}
+
+function aspectConnects(aspect: Aspect, left: string, right: string): boolean {
+  return (
+    (aspect.planet1.name === left && aspect.planet2.name === right) ||
+    (aspect.planet1.name === right && aspect.planet2.name === left)
+  );
+}
+
+function aspectPresence(edges: Array<[string, string, string]>): AspectPresence {
+  const keys = new Set(
+    edges.map(([left, right, type]) => `${[left, right].sort().join('|')}|${type}`),
+  );
+  return (left, right, type) => keys.has(`${[left, right].sort().join('|')}|${type}`);
 }
 
 function houseCusps(startLongitude: number): HousePosition[] {
@@ -509,6 +551,274 @@ describe('chart evidence extraction', () => {
     });
   });
 
+  it('validates Kite topology independently of planet ordering and focal vertex', () => {
+    const trineVertices = ['Sun', 'Moon', 'Mars'];
+    const fourthPlanet = 'Jupiter';
+
+    for (const focalPlanet of trineVertices) {
+      const [firstPartner, secondPartner] = trineVertices.filter(
+        (planet) => planet !== focalPlanet,
+      );
+      const positions = [
+        positionAt(focalPlanet, 0),
+        positionAt(firstPartner, 120),
+        positionAt(secondPartner, 240),
+        positionAt(fourthPlanet, 180),
+      ];
+      const aspects = aspectsFor(positions);
+
+      for (const order of permutations(positions.map((position) => position.name))) {
+        const packet = extractChartEvidence(
+          chartWithFacts(norfolkChart, positions, {
+            aspects,
+            aspectPatterns: [patternFor('Kite', order, focalPlanet)],
+          }),
+        );
+
+        expect(
+          recordById(packet, 'configuration:Kite:Jupiter|Mars|Moon|Sun'),
+        ).toBeDefined();
+        expect(
+          packet.coverage.find((item) => item.field === 'aspect-patterns')?.recordCounts,
+        ).toEqual({ supplied: 1, accepted: 1, rejected: 0, validated: 1 });
+      }
+    }
+  });
+
+  it('rejects Kite topology with a missing trine, missing sextile, or incorrect opposition', () => {
+    const positions = [
+      positionAt('Sun', 0),
+      positionAt('Moon', 120),
+      positionAt('Mars', 240),
+      positionAt('Jupiter', 180),
+    ];
+    const aspects = aspectsFor(positions);
+    const noSunMoonTrine = aspects.filter(
+      (aspect) => !(aspectConnects(aspect, 'Sun', 'Moon') && aspect.type === 'Trine'),
+    );
+    const noMoonJupiterSextile = aspects.filter(
+      (aspect) => !(aspectConnects(aspect, 'Moon', 'Jupiter') && aspect.type === 'Sextile'),
+    );
+    const incorrectOppositionPositions = [
+      positionAt('Sun', 0),
+      positionAt('Moon', 120),
+      positionAt('Mars', 240),
+      positionAt('Jupiter', 150),
+    ];
+    const cases = [
+      { label: 'missing trine', positions, aspects: noSunMoonTrine },
+      { label: 'missing sextile', positions, aspects: noMoonJupiterSextile },
+      {
+        label: 'incorrect opposition',
+        positions: incorrectOppositionPositions,
+        aspects: aspectsFor(incorrectOppositionPositions),
+      },
+    ];
+
+    for (const testCase of cases) {
+      const packet = extractChartEvidence(
+        chartWithFacts(norfolkChart, testCase.positions, {
+          aspects: testCase.aspects,
+          aspectPatterns: [patternFor('Kite', testCase.positions.map((position) => position.name), 'Sun')],
+        }),
+      );
+
+      expect(recordById(packet, 'configuration:Kite:Jupiter|Mars|Moon|Sun')).toBeUndefined();
+      expect(
+        packet.coverage.find((item) => item.field === 'aspect-patterns')?.recordCounts,
+      ).toEqual({ supplied: 1, accepted: 0, rejected: 1, validated: 0 });
+      expect(
+        packet.integrityIssues.some(
+          (issue) =>
+            issue.code === 'configuration-invalid' && issue.detail.startsWith('Kite:'),
+        ),
+      ).toBe(true);
+    }
+  });
+
+  it('rejects malformed Kite topology and ambiguous fourth-planet candidates', () => {
+    const positions = [
+      positionAt('Sun', 0),
+      positionAt('Moon', 120),
+      positionAt('Mars', 240),
+      positionAt('Jupiter', 180),
+      positionAt('Venus', 90),
+    ];
+    const aspects = aspectsFor(positions);
+    const malformedPlanets = [
+      ['Sun', 'Sun', 'Moon', 'Mars'],
+      ['Sun', 'Moon', 'Mars'],
+      ['Sun', 'Moon', 'Mars', 'Jupiter', 'Venus'],
+    ];
+
+    for (const planets of malformedPlanets) {
+      const packet = extractChartEvidence(
+        chartWithFacts(norfolkChart, positions, {
+          aspects,
+          aspectPatterns: [patternFor('Kite', planets, 'Sun')],
+        }),
+      );
+      expect(
+        packet.integrityIssues.some(
+          (issue) =>
+            issue.code === 'configuration-invalid' && issue.detail.startsWith('Kite:'),
+        ),
+      ).toBe(true);
+    }
+
+    const missingFocal = extractChartEvidence(
+      chartWithFacts(norfolkChart, positions, {
+        aspects,
+        aspectPatterns: [patternFor('Kite', ['Sun', 'Moon', 'Mars', 'Jupiter'], 'Venus')],
+      }),
+    );
+    expect(
+      missingFocal.integrityIssues.some(
+        (issue) => issue.code === 'configuration-invalid' && issue.detail.startsWith('Kite:'),
+      ),
+    ).toBe(true);
+
+    const twoCandidateGraph = aspectPresence([
+      ['Focal', 'A', 'Trine'],
+      ['Focal', 'B', 'Trine'],
+      ['Focal', 'C', 'Trine'],
+      ['A', 'B', 'Trine'],
+      ['A', 'C', 'Trine'],
+      ['Focal', 'B', 'Opposition'],
+      ['Focal', 'C', 'Opposition'],
+      ['B', 'A', 'Sextile'],
+      ['B', 'C', 'Sextile'],
+      ['C', 'A', 'Sextile'],
+      ['C', 'B', 'Sextile'],
+    ]);
+    expect(
+      kiteTopologyProblem(['Focal', 'A', 'B', 'C'], 'Focal', twoCandidateGraph),
+    ).toMatch(/three-planet Grand Trine/);
+  });
+
+  it('validates Mystic Rectangle topology independently of planet ordering', () => {
+    const positions = [
+      positionAt('Sun', 0),
+      positionAt('Moon', 60),
+      positionAt('Mars', 180),
+      positionAt('Jupiter', 240),
+    ];
+    const aspects = aspectsFor(positions);
+
+    for (const order of permutations(positions.map((position) => position.name))) {
+      const packet = extractChartEvidence(
+        chartWithFacts(norfolkChart, positions, {
+          aspects,
+          aspectPatterns: [patternFor('Mystic Rectangle', order)],
+        }),
+      );
+
+      expect(
+        recordById(packet, 'configuration:Mystic Rectangle:Jupiter|Mars|Moon|Sun'),
+      ).toBeDefined();
+      expect(
+        packet.coverage.find((item) => item.field === 'aspect-patterns')?.recordCounts,
+      ).toEqual({ supplied: 1, accepted: 1, rejected: 0, validated: 1 });
+    }
+  });
+
+  it('rejects Mystic Rectangles with missing cross-edges, incorrect cross-aspects, or overlapping oppositions', () => {
+    const missingCrossEdgePositions = [
+      positionAt('Sun', 0),
+      positionAt('Moon', 60),
+      positionAt('Mars', 180),
+      positionAt('Jupiter', 250),
+    ];
+    const incorrectCrossEdgePositions = [
+      positionAt('Sun', 0),
+      positionAt('Moon', 90),
+      positionAt('Mars', 180),
+      positionAt('Jupiter', 270),
+    ];
+    const overlappingOppositionPositions = [
+      positionAt('Sun', 0),
+      positionAt('Moon', 174),
+      positionAt('Mars', 186),
+      positionAt('Jupiter', 90),
+    ];
+    const cases = [
+      missingCrossEdgePositions,
+      incorrectCrossEdgePositions,
+      overlappingOppositionPositions,
+    ];
+
+    for (const positions of cases) {
+      const packet = extractChartEvidence(
+        chartWithFacts(norfolkChart, positions, {
+          aspects: aspectsFor(positions),
+          aspectPatterns: [
+            patternFor(
+              'Mystic Rectangle',
+              positions.map((position) => position.name),
+            ),
+          ],
+        }),
+      );
+
+      expect(
+        recordById(packet, 'configuration:Mystic Rectangle:Jupiter|Mars|Moon|Sun'),
+      ).toBeUndefined();
+      expect(
+        packet.coverage.find((item) => item.field === 'aspect-patterns')?.recordCounts,
+      ).toEqual({ supplied: 1, accepted: 0, rejected: 1, validated: 0 });
+      expect(
+        packet.integrityIssues.some(
+          (issue) =>
+            issue.code === 'configuration-invalid' &&
+            issue.detail.startsWith('Mystic Rectangle:'),
+        ),
+      ).toBe(true);
+    }
+  });
+
+  it('rejects Mystic Rectangle aspect counts that do not form an alternating cycle', () => {
+    const planets = ['A', 'B', 'C', 'D'];
+    const validCycle = aspectPresence([
+      ['A', 'C', 'Opposition'],
+      ['B', 'D', 'Opposition'],
+      ['A', 'D', 'Trine'],
+      ['B', 'C', 'Trine'],
+      ['A', 'B', 'Sextile'],
+      ['C', 'D', 'Sextile'],
+    ]);
+    const aggregateCountsWithoutCycle = aspectPresence([
+      ['A', 'C', 'Opposition'],
+      ['B', 'D', 'Opposition'],
+      ['A', 'B', 'Trine'],
+      ['A', 'D', 'Trine'],
+      ['B', 'C', 'Sextile'],
+      ['C', 'D', 'Sextile'],
+    ]);
+    const incorrectCrossCounts = aspectPresence([
+      ['A', 'C', 'Opposition'],
+      ['B', 'D', 'Opposition'],
+      ['A', 'D', 'Trine'],
+      ['B', 'C', 'Trine'],
+      ['A', 'B', 'Sextile'],
+      ['C', 'D', 'Square'],
+    ]);
+    const overlappingOppositions = aspectPresence([
+      ['A', 'B', 'Opposition'],
+      ['A', 'C', 'Opposition'],
+      ['B', 'D', 'Trine'],
+      ['C', 'D', 'Trine'],
+      ['A', 'D', 'Sextile'],
+      ['B', 'C', 'Sextile'],
+    ]);
+
+    expect(mysticRectangleTopologyProblem(planets, validCycle)).toBeNull();
+    expect(
+      mysticRectangleTopologyProblem(planets, aggregateCountsWithoutCycle),
+    ).not.toBeNull();
+    expect(mysticRectangleTopologyProblem(planets, incorrectCrossCounts)).not.toBeNull();
+    expect(mysticRectangleTopologyProblem(planets, overlappingOppositions)).not.toBeNull();
+  });
+
   it('validates midpoint wraparound, coordinates, constituents, and associated aspects', () => {
     const positions = [
       positionAt('Sun', 359),
@@ -676,6 +986,58 @@ describe('chart evidence extraction', () => {
     expect(invalidEqualPacket.evidence.some((record) => record.category === 'angular-emphasis')).toBe(
       false,
     );
+  });
+
+  it('infers Whole Sign at a sign-boundary Ascendant and rejects unsupported declarations', () => {
+    const inferredWholeSignAtBoundary = Object.assign({}, norfolkChart, {
+      houses: houseCusps(30),
+      ascendant: { longitude: 30, ...zodiacCoordinates(30)! },
+      mc: { longitude: 300, ...zodiacCoordinates(300)! },
+    }) as BirthChartData;
+    const wholeSignPacket = extractChartEvidence(inferredWholeSignAtBoundary);
+    const wholeSignCoverage = wholeSignPacket.coverage.find(
+      (item) => item.field === 'houses-and-angles',
+    );
+    expect(wholeSignCoverage?.status).toBe('available');
+    expect(wholeSignCoverage?.reason).toContain('Whole Sign');
+
+    const inferredEqual = Object.assign({}, norfolkChart, {
+      houses: houseCusps(45),
+      ascendant: { longitude: 45, ...zodiacCoordinates(45)! },
+      mc: { longitude: 315, ...zodiacCoordinates(315)! },
+    }) as BirthChartData;
+    const equalCoverage = extractChartEvidence(inferredEqual).coverage.find(
+      (item) => item.field === 'houses-and-angles',
+    );
+    expect(equalCoverage?.status).toBe('available');
+    expect(equalCoverage?.reason).toContain('Equal');
+
+    const unsupported = Object.assign({}, norfolkChart, {
+      metadata: { ...norfolkChart.metadata, houseSystem: 'Koch' },
+    }) as BirthChartData;
+    const unsupportedPacket = extractChartEvidence(unsupported);
+    const unsupportedCoverage = unsupportedPacket.coverage.find(
+      (item) => item.field === 'houses-and-angles',
+    );
+    expect(unsupportedCoverage?.status).toBe('rejected');
+    expect(
+      unsupportedPacket.integrityIssues.some(
+        (issue) =>
+          issue.code === 'house-geometry-invalid' &&
+          issue.detail.includes('Unsupported declared house system Koch'),
+      ),
+    ).toBe(true);
+    expect(
+      unsupportedPacket.evidence
+        .filter((record) => record.category === 'planetary-placement')
+        .every(
+          (record) =>
+            record.category !== 'planetary-placement' || record.facts.house === undefined,
+        ),
+    ).toBe(true);
+    expect(
+      unsupportedPacket.evidence.some((record) => record.category === 'angular-emphasis'),
+    ).toBe(false);
   });
 
   it('rejects invalid cusp geometry instead of deriving house placements from it', () => {

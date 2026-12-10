@@ -15,6 +15,8 @@ import {
   circularMidpoint,
   EVIDENCE_COORDINATE_TOLERANCE,
   getMajorNatalAspect,
+  kiteTopologyProblem,
+  mysticRectangleTopologyProblem,
   validateHouseGeometry,
   zodiacCoordinates,
   type SupportedHouseSystem,
@@ -313,13 +315,6 @@ function readHouseSystem(
     const equalSpacing = spans.every(
       (span) => Math.abs(span - 30) <= EVIDENCE_COORDINATE_TOLERANCE,
     );
-    if (
-      equalSpacing &&
-      circularDistance(cusps[0], chart.ascendant.longitude) <=
-        EVIDENCE_COORDINATE_TOLERANCE
-    ) {
-      return { system: 'Equal' };
-    }
     const firstCusp = zodiacCoordinates(cusps[0]);
     const ascendant = zodiacCoordinates(chart.ascendant.longitude);
     if (
@@ -329,6 +324,13 @@ function readHouseSystem(
       firstCusp.sign === ascendant?.sign
     ) {
       return { system: 'Whole Sign' };
+    }
+    if (
+      equalSpacing &&
+      circularDistance(cusps[0], chart.ascendant.longitude) <=
+        EVIDENCE_COORDINATE_TOLERANCE
+    ) {
+      return { system: 'Equal' };
     }
     return { system: 'Placidus' };
   }
@@ -517,37 +519,10 @@ function patternValidationProblem(
         ? null
         : 'A Grand Cross requires four planets, two oppositions, and four cross-squares.';
     }
-    case 'Kite': {
-      if (uniquePlanets.length !== 4 || !pattern.focalPlanet || !uniquePlanets.includes(pattern.focalPlanet)) {
-        return 'A Kite requires four planets and a focal planet in that set.';
-      }
-      const fourth = uniquePlanets.find((planet) => planet !== pattern.focalPlanet);
-      const otherTrinePoints = uniquePlanets.filter(
-        (planet) =>
-          planet !== pattern.focalPlanet &&
-          planet !== fourth &&
-          hasAspect(pattern.focalPlanet!, planet, 'Trine'),
-      );
-      return fourth &&
-        otherTrinePoints.length === 2 &&
-        hasAspect(otherTrinePoints[0], otherTrinePoints[1], 'Trine') &&
-        hasAspect(pattern.focalPlanet, fourth, 'Opposition') &&
-        otherTrinePoints.every((planet) => hasAspect(fourth, planet, 'Sextile'))
-        ? null
-        : 'A Kite requires a three-planet Grand Trine, an opposition from its focal vertex, and two sextiles to the fourth planet.';
-    }
-    case 'Mystic Rectangle': {
-      if (uniquePlanets.length !== 4) return 'A Mystic Rectangle requires four distinct planets.';
-      const oppositionPairs = pairs.filter(([left, right]) => hasAspect(left, right, 'Opposition'));
-      const disjointOppositions = oppositionPairs.some((first, index) =>
-        oppositionPairs.slice(index + 1).some(
-          (second) => new Set([...first, ...second]).size === 4,
-        ),
-      );
-      return disjointOppositions && count('Sextile') === 2 && count('Trine') === 2
-        ? null
-        : 'A Mystic Rectangle requires two disjoint oppositions, two trines, and two sextiles.';
-    }
+    case 'Kite':
+      return kiteTopologyProblem(uniquePlanets, pattern.focalPlanet, hasAspect);
+    case 'Mystic Rectangle':
+      return mysticRectangleTopologyProblem(uniquePlanets, hasAspect);
     case 'Yod': {
       if (uniquePlanets.length !== 3 || !pattern.focalPlanet || !uniquePlanets.includes(pattern.focalPlanet)) {
         return 'A Yod requires three planets and a focal planet in that set.';
