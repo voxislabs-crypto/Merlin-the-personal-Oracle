@@ -26,9 +26,9 @@ export interface LifeArc {
 function getAge(birthDate: string): number {
   const birth = new Date(birthDate);
   const today = new Date();
-  let age = today.getFullYear() - birth.getFullYear();
-  const monthDiff = today.getMonth() - birth.getMonth();
-  if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < birth.getDate())) {
+  let age = today.getFullYear() - birth.getUTCFullYear();
+  const monthDiff = today.getMonth() - birth.getUTCMonth();
+  if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < birth.getUTCDate())) {
     age--;
   }
   return age;
@@ -39,7 +39,7 @@ function getAge(birthDate: string): number {
  */
 function addYears(date: string, years: number): Date {
   const d = new Date(date);
-  d.setFullYear(d.getFullYear() + years);
+  d.setUTCFullYear(d.getUTCFullYear() + years);
   return d;
 }
 
@@ -52,7 +52,7 @@ function getSaturnReturns(birthDate: string, currentAge: number): LifeBeat[] {
   // First Saturn Return (28-30)
   const firstReturn = 29;
   if (currentAge >= firstReturn - 5) {
-    const year = addYears(birthDate, firstReturn).getFullYear();
+    const year = addYears(birthDate, firstReturn).getUTCFullYear();
     const narrative = currentAge < firstReturn
       ? `The floor is about to give out. Everything you built on borrowed time collapses. What survives this becomes foundation.`
       : currentAge < firstReturn + 3
@@ -72,7 +72,7 @@ function getSaturnReturns(birthDate: string, currentAge: number): LifeBeat[] {
   // Second Saturn Return (57-59)
   const secondReturn = 58;
   if (currentAge >= secondReturn - 5 || currentAge < 35) {
-    const year = addYears(birthDate, secondReturn).getFullYear();
+    const year = addYears(birthDate, secondReturn).getUTCFullYear();
     const narrative = currentAge < secondReturn
       ? `Around ${year} — the second reckoning. Not about building anymore. About legacy. What did you do with the foundation?`
       : `You faced Saturn twice. The first time broke you open. The second time made you whole.`;
@@ -95,7 +95,7 @@ function getSaturnReturns(birthDate: string, currentAge: number): LifeBeat[] {
  */
 function getUranusOpposition(birthDate: string, currentAge: number): LifeBeat | null {
   const oppositionAge = 42;
-  const year = addYears(birthDate, oppositionAge).getFullYear();
+  const year = addYears(birthDate, oppositionAge).getUTCFullYear();
   
   if (currentAge >= oppositionAge - 5 && currentAge <= oppositionAge + 5) {
     const narrative = currentAge < oppositionAge
@@ -120,7 +120,7 @@ function getUranusOpposition(birthDate: string, currentAge: number): LifeBeat | 
  */
 function getChironReturn(birthDate: string, currentAge: number): LifeBeat | null {
   const returnAge = 50;
-  const year = addYears(birthDate, returnAge).getFullYear();
+  const year = addYears(birthDate, returnAge).getUTCFullYear();
   
   if (currentAge >= returnAge - 3 && currentAge <= returnAge + 5) {
     const narrative = currentAge < returnAge
@@ -164,7 +164,7 @@ function getPlutoTransit(chart: BirthChartData, birthDate: string, currentAge: n
   };
 
   const transitAge = signAges[pluto.sign] || 40;
-  const year = addYears(birthDate, transitAge).getFullYear();
+  const year = addYears(birthDate, transitAge).getUTCFullYear();
 
   if (currentAge >= transitAge - 5 && currentAge <= transitAge + 5) {
     const narrative = currentAge < transitAge

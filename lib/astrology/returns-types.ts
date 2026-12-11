@@ -39,6 +39,7 @@ export interface LunarReturnWeather {
 }
 
 export interface ReturnsPacket {
+  birthTimeZone?: string;
   solarReturn: SolarReturnBriefing | null;
   lunarReturn: LunarReturnWeather | null;
   solarSynthesis: ReturnChartSynthesis | null;

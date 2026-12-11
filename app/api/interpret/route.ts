@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { normalizeBirthTimeFromCoordinates } from '@/lib/astrology/birth-timezone.server';
 import { calculateBirthChart } from '@/lib/engine';
 import { calculateBirthChart as calculateBirthChartFallback } from '@/lib/engine-fallback';
 import { chartSourceOf } from '@/lib/chart-provenance';
@@ -21,31 +22,6 @@ import { BirthChartData } from '@/types/astrology';
 import { getTierFeatures, getUserTier } from '@/lib/subscription-validation';
 import { getUserContextSnapshot } from '@/lib/user-context';
 import { enhanceResponse } from '@/lib/astrology/ancient-astrology';
-
-function normalizeUtcBirth(
-  birthDate: string,
-  birthTime: string,
-  timezoneOffset?: number
-) {
-  if (typeof timezoneOffset !== 'number' || Number.isNaN(timezoneOffset)) {
-    return { utcBirthDate: birthDate, utcBirthTime: birthTime };
-  }
-
-  const [year, month, day] = birthDate.split('-').map(Number);
-  const [hours, minutes] = birthTime.split(':').map(Number);
-  const offsetHours = Math.abs(timezoneOffset) > 16 ? timezoneOffset / 60 : timezoneOffset;
-  const localMs = Date.UTC(year, month - 1, day, hours, minutes, 0);
-  const utcMs = localMs - offsetHours * 60 * 60 * 1000;
-  const utcDate = new Date(utcMs);
-
-  return {
-    utcBirthDate: utcDate.toISOString().slice(0, 10),
-    utcBirthTime: `${utcDate.getUTCHours().toString().padStart(2, '0')}:${utcDate
-      .getUTCMinutes()
-      .toString()
-      .padStart(2, '0')}`,
-  };
-}
 
 function buildEventThemes(event: Awaited<ReturnType<typeof buildPredictiveTransitBundle>>['events'][number]) {
   const themeSet = new Set<string>(event.domains.flatMap((domain) => mapPredictiveDomainToThemes(domain.name)));
@@ -183,7 +159,6 @@ export async function POST(request: Request) {
       mode = 'traditional',
       userId,
       mbtiType,
-      timezoneOffset,
       question = '',
       ancientLayer = false,
     } = body;
@@ -196,7 +171,7 @@ export async function POST(request: Request) {
     }
 
     const userContext = userId ? await getUserContextSnapshot(userId) : null;
-    const { utcBirthDate, utcBirthTime } = normalizeUtcBirth(birthDate, birthTime, timezoneOffset);
+    const { utcBirthDate, utcBirthTime, appliedOffsetHours, timeZone } = normalizeBirthTimeFromCoordinates(birthDate, birthTime, lat == null || String(lat).trim() === '' ? Number.NaN : Number(lat), lon == null || String(lon).trim() === '' ? Number.NaN : Number(lon));
 
     // Calculate natal birth chart
     let natalChart: BirthChartData;
@@ -347,6 +322,8 @@ export async function POST(request: Request) {
           generatedAt: new Date().toISOString(),
           birthDate,
           birthTime,
+          birthTimeZone: timeZone,
+          timezoneOffsetHours: appliedOffsetHours,
           ancientLayerRequested: Boolean(ancientLayer),
           ancientLayerApplied: ancientEnhanced.enabled,
         }
@@ -361,7 +338,7 @@ export async function POST(request: Request) {
     const errorMessage = error instanceof Error ? error.message : 'Unknown error';
     return NextResponse.json(
       { success: false, error: errorMessage },
-      { status: 500 }
+      { status: error instanceof RangeError ? 400 : 500 }
     );
   }
 }

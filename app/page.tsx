@@ -117,8 +117,6 @@ export default function Home() {
         setResult(null);
         return;
       }
-
-      const timezoneOffset = -new Date().getTimezoneOffset() / 60;
       const response = await fetch('/api/calculate-birth-chart', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -127,7 +125,6 @@ export default function Home() {
           birthTime,
           lat: location.latitude,
           lon: location.longitude,
-          timezoneOffset,
           purpose: 'landing-preview',
         }),
       });

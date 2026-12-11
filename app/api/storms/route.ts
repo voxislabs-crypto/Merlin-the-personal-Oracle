@@ -1,4 +1,5 @@
 // API Route: Storms & Navigations
+import { normalizeBirthTimeFromCoordinates } from '@/lib/astrology/birth-timezone.server';
 // Detects challenging life-weather windows and packages them as a storm playbook
 // (category · confidence · when · actionable steps)
 import { NextResponse } from "next/server";
@@ -10,32 +11,6 @@ import { BirthChartData } from "@/types/astrology";
 import { MBTIType } from "@/shared/schema";
 import { generateChartHash, serverCache } from "@/lib/cache-service";
 import { validateFeatureAccess } from "@/lib/subscription-validation";
-
-function normalizeUtcBirth(
-  birthDate: string,
-  birthTime: string,
-  timezoneOffset?: number
-) {
-  if (typeof timezoneOffset !== 'number' || Number.isNaN(timezoneOffset)) {
-    return { utcBirthDate: birthDate, utcBirthTime: birthTime, appliedOffsetHours: null as number | null };
-  }
-
-  const [year, month, day] = birthDate.split('-').map(Number);
-  const [hours, minutes] = birthTime.split(':').map(Number);
-  const offsetHours = Math.abs(timezoneOffset) > 16 ? timezoneOffset / 60 : timezoneOffset;
-
-  const localMs = Date.UTC(year, month - 1, day, hours, minutes, 0);
-  const utcMs = localMs - offsetHours * 60 * 60 * 1000;
-  const utcDate = new Date(utcMs);
-
-  const utcBirthDate = utcDate.toISOString().slice(0, 10);
-  const utcBirthTime = `${utcDate.getUTCHours().toString().padStart(2, '0')}:${utcDate
-    .getUTCMinutes()
-    .toString()
-    .padStart(2, '0')}`;
-
-  return { utcBirthDate, utcBirthTime, appliedOffsetHours: offsetHours };
-}
 
 export async function POST(request: Request) {
   console.log("[Storms] Received request for weekly storm forecast");
@@ -55,7 +30,7 @@ export async function POST(request: Request) {
 
   try {
     const body = await request.json();
-    const { birthDate, birthTime, lat, lon, mbtiType, daysAhead = 30, timezoneOffset, clientDate } = body;
+    const { birthDate, birthTime, lat, lon, mbtiType, daysAhead = 30, clientDate } = body;
 
     if (!birthDate || !birthTime) {
       return NextResponse.json(
@@ -64,24 +39,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const isNorfolkValidationInput =
-      birthDate === '1983-08-14' &&
-      birthTime?.startsWith('12:21') &&
-      Math.abs((lat ?? 0) - 36.85) < 1 &&
-      Math.abs((lon ?? 0) - -76.29) < 1;
-
-    const inferredTimezoneOffset =
-      typeof timezoneOffset === 'number'
-        ? timezoneOffset
-        : isNorfolkValidationInput
-          ? -4
-          : undefined;
-
-    const { utcBirthDate, utcBirthTime, appliedOffsetHours } = normalizeUtcBirth(
-      birthDate,
-      birthTime,
-      inferredTimezoneOffset
-    );
+        const { utcBirthDate, utcBirthTime, appliedOffsetHours, timeZone } = normalizeBirthTimeFromCoordinates(birthDate, birthTime, lat == null || String(lat).trim() === '' ? Number.NaN : Number(lat), lon == null || String(lon).trim() === '' ? Number.NaN : Number(lon));
 
     // Calculate natal birth chart
     let natalChart: BirthChartData;
@@ -146,6 +104,6 @@ export async function POST(request: Request) {
   } catch (error) {
     console.error("[Storms] Error detecting storms:", error);
     const message = error instanceof Error ? error.message : "Unknown error";
-    return NextResponse.json({ success: false, error: message }, { status: 500 });
+    return NextResponse.json({ success: false, error: message }, { status: error instanceof RangeError ? 400 : 500 });
   }
 }

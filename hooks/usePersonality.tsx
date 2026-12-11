@@ -35,8 +35,6 @@ export function usePersonality() {
       setLoading(true);
       setError(null);
 
-      const timezoneOffsetHours = -new Date().getTimezoneOffset() / 60;
-
       try {
         const response = await fetch('/api/personality', {
           method: 'POST',
@@ -47,7 +45,6 @@ export function usePersonality() {
             birthTime: birthData.time,
             lat: birthData.latitude,
             lon: birthData.longitude,
-            timezoneOffset: timezoneOffsetHours,
             retrogradeOverlay: Boolean(options?.retrogradeOverlay),
           }),
         });

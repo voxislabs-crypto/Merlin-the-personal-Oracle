@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { normalizeBirthTimeFromCoordinates } from '@/lib/astrology/birth-timezone.server';
 
 import { calculateBirthChart } from '@/lib/engine';
 import { calculateBirthChart as calculateBirthChartFallback } from '@/lib/engine-fallback';
@@ -10,28 +11,6 @@ import type { BirthChartData, DomainScore } from '@/types/astrology';
 import { validateFeatureAccess } from '@/lib/subscription-validation';
 import { computeDaySkyPressure } from '@/lib/atmosphere/global-pressure';
 import { addCalendarDays, calendarDateToLocalNoon, resolveForecastTargetDate } from '@/lib/datetime/local-calendar';
-
-function normalizeUtcBirth(birthDate: string, birthTime: string, timezoneOffset?: number) {
-  if (typeof timezoneOffset !== 'number' || Number.isNaN(timezoneOffset)) {
-    return { utcBirthDate: birthDate, utcBirthTime: birthTime, appliedOffsetHours: null as number | null };
-  }
-
-  const [year, month, day] = birthDate.split('-').map(Number);
-  const [hours, minutes] = birthTime.split(':').map(Number);
-  const offsetHours = Math.abs(timezoneOffset) > 16 ? timezoneOffset / 60 : timezoneOffset;
-
-  const localMs = Date.UTC(year, month - 1, day, hours, minutes, 0);
-  const utcMs = localMs - offsetHours * 60 * 60 * 1000;
-  const utcDate = new Date(utcMs);
-
-  const utcBirthDate = utcDate.toISOString().slice(0, 10);
-  const utcBirthTime = `${utcDate.getUTCHours().toString().padStart(2, '0')}:${utcDate
-    .getUTCMinutes()
-    .toString()
-    .padStart(2, '0')}`;
-
-  return { utcBirthDate, utcBirthTime, appliedOffsetHours: offsetHours };
-}
 
 function buildDailyDomainSeries(days: number, baseline: DomainScore[], startDate: string) {
   return Array.from({ length: days }).map((_, idx) => ({
@@ -55,17 +34,13 @@ export async function POST(request: Request) {
 
   try {
     const body = await request.json();
-    const { birthDate, birthTime, lat, lon, timezoneOffset, mbtiType, userId, windowDays = 7, clientDate } = body;
+    const { birthDate, birthTime, lat, lon, mbtiType, userId, windowDays = 7, clientDate } = body;
 
     if (!birthDate || !birthTime) {
       return NextResponse.json({ success: false, error: 'Missing birth date or time' }, { status: 400 });
     }
 
-    const { utcBirthDate, utcBirthTime, appliedOffsetHours } = normalizeUtcBirth(
-      birthDate,
-      birthTime,
-      timezoneOffset
-    );
+    const { utcBirthDate, utcBirthTime, appliedOffsetHours, timeZone } = normalizeBirthTimeFromCoordinates(birthDate, birthTime, lat == null || String(lat).trim() === '' ? Number.NaN : Number(lat), lon == null || String(lon).trim() === '' ? Number.NaN : Number(lon));
 
     let natalChart: BirthChartData;
 
@@ -118,6 +93,7 @@ export async function POST(request: Request) {
       source,
       data: {
         timezoneOffsetHours: appliedOffsetHours,
+        birthTimeZone: timeZone,
         generatedAt: new Date().toISOString(),
         windowDays,
         domains: explainability.domainScores,
@@ -131,6 +107,6 @@ export async function POST(request: Request) {
   } catch (error) {
     console.error('Error generating domain forecast:', error);
     const message = error instanceof Error ? error.message : 'Unknown error';
-    return NextResponse.json({ success: false, error: message }, { status: 500 });
+    return NextResponse.json({ success: false, error: message }, { status: error instanceof RangeError ? 400 : 500 });
   }
 }

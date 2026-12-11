@@ -15,12 +15,8 @@ export function useReturns() {
     setError(null);
 
     const now = new Date();
-    // Use the browser timezone's historical offset at the birth datetime, not today's DST offset.
-    // A birthplace timezone distinct from the browser timezone still requires an explicit zone selector.
-    const birthLocalDate = new Date(`${birthData.date}T${birthData.time}:00`);
-    const timezoneOffsetHours = -birthLocalDate.getTimezoneOffset() / 60;
     const clientDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-    const cacheKey = `merlin_returns_v3_${clientDate}_${birthData.date}_${birthData.time}_${timezoneOffsetHours}_${birthData.latitude.toFixed(3)}_${birthData.longitude.toFixed(3)}`;
+    const cacheKey = `merlin_returns_v4_${clientDate}_${birthData.date}_${birthData.time}_${birthData.latitude.toFixed(3)}_${birthData.longitude.toFixed(3)}`;
 
     try {
       if (typeof window !== 'undefined') {
@@ -46,7 +42,6 @@ export function useReturns() {
           birthTime: birthData.time,
           lat: birthData.latitude,
           lon: birthData.longitude,
-          timezoneOffset: timezoneOffsetHours,
           clientDate,
           clientNow: now.toISOString(),
         }),

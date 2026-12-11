@@ -14,36 +14,33 @@ jest.mock('@/lib/subscription-validation', () => ({
 }));
 
 import { POST } from '@/app/api/returns/route';
-import { normalizeUtcBirth } from '@/lib/astrology/returns-utils';
+import { normalizeBirthTimeFromCoordinates } from '@/lib/astrology/birth-timezone.server';
 
 describe('return birth-time normalization', () => {
-  it('rejects invalid birth timestamps and impossible timezone offsets', () => {
-    expect(() => normalizeUtcBirth('2026-02-30', '12:00', -6)).toThrow(RangeError);
-    expect(() => normalizeUtcBirth('2026-02-28', '25:00', -6)).toThrow(RangeError);
-    expect(() => normalizeUtcBirth('2026-02-28', '12:00', 15)).toThrow(RangeError);
+  it('converts the supplied Norfolk birth time with the historical local offset', () => {
+    expect(normalizeBirthTimeFromCoordinates('1983-08-14', '12:21', 36.8468, -76.2855)).toMatchObject({
+      utcBirthDate: '1983-08-14',
+      utcBirthTime: '16:21',
+      timeZone: 'America/New_York',
+      appliedOffsetHours: -4,
+    });
   });
 
-  it('converts local birth time to UTC and rolls across calendar boundaries', () => {
-    expect(normalizeUtcBirth('2026-01-01', '00:30', -6)).toEqual({
-      utcBirthDate: '2026-01-01',
-      utcBirthTime: '06:30',
-    });
-    expect(normalizeUtcBirth('2026-01-01', '00:30', 10)).toEqual({
-      utcBirthDate: '2025-12-31',
-      utcBirthTime: '14:30',
-    });
+  it('rejects invalid birth timestamps and nonexistent local times', () => {
+    expect(() => normalizeBirthTimeFromCoordinates('2026-02-30', '12:00', 36.8, -76.2)).toThrow(RangeError);
+    expect(() => normalizeBirthTimeFromCoordinates('2026-02-28', '25:00', 36.8, -76.2)).toThrow(RangeError);
+    expect(() => normalizeBirthTimeFromCoordinates('2026-03-08', '02:30', 36.8, -76.2)).toThrow(/does not exist/);
   });
 });
 
 describe('/api/returns POST', () => {
-  it('returns separate evidence-backed Solar and Lunar Return syntheses', async () => {
+  it('returns separate evidence-backed Solar and Lunar Return syntheses and the resolved birthplace zone', async () => {
     const request = {
       json: async () => ({
         birthDate: '1983-08-14',
         birthTime: '12:21',
         lat: 36.8468,
         lon: -76.2855,
-        timezoneOffset: -6,
         clientDate: '2026-12-11',
         clientNow: '2026-12-11T18:00:00.000Z',
       }),
@@ -54,6 +51,7 @@ describe('/api/returns POST', () => {
 
     expect(response.status).toBe(200);
     expect(body.success).toBe(true);
+    expect(body.data?.birthTimeZone).toBe('America/New_York');
     expect(body.data?.solarSynthesis?.kind).toBe('solar-return');
     expect(body.data?.lunarSynthesis?.kind).toBe('lunar-return');
     expect(body.data?.solarSynthesis?.claims?.length).toBeGreaterThan(0);

@@ -100,6 +100,7 @@ export interface BirthChartData extends BaseChartData {
     inputBirthTime?: string;
     utcBirthDate?: string;
     utcBirthTime?: string;
+    birthTimeZone?: string;
   };
 }
 

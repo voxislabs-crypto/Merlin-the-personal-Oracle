@@ -25,7 +25,6 @@ export function useWeeklyForecast() {
       setError(null);
 
       try {
-        const timezoneOffsetHours = -new Date().getTimezoneOffset() / 60;
         const response = await fetch('/api/weekly-forecast', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -34,7 +33,6 @@ export function useWeeklyForecast() {
             birthTime: birthData.time,
             lat: birthData.latitude,
             lon: birthData.longitude,
-            timezoneOffset: timezoneOffsetHours,
             clientDate: getLocalCalendarDate(),
           })
         });

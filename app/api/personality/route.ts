@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { normalizeBirthTimeFromCoordinates } from '@/lib/astrology/birth-timezone.server';
 import { calculateBirthChart } from '@/lib/engine';
 import { calculateBirthChart as calculateBirthChartFallback } from '@/lib/engine-fallback';
 import { chartSourceOf } from '@/lib/chart-provenance';
@@ -6,32 +7,6 @@ import { getMBTIDualReads } from '@/lib/personality/fusion';
 import { buildDualOverlay } from '@/lib/personality/dual-overlay';
 import { BirthChartData } from '@/types/astrology';
 import { validateFeatureAccess } from '@/lib/subscription-validation';
-
-function normalizeUtcBirth(
-  birthDate: string,
-  birthTime: string,
-  timezoneOffset?: number
-) {
-  if (typeof timezoneOffset !== 'number' || Number.isNaN(timezoneOffset)) {
-    return { utcBirthDate: birthDate, utcBirthTime: birthTime, appliedOffsetHours: null as number | null };
-  }
-
-  const [year, month, day] = birthDate.split('-').map(Number);
-  const [hours, minutes] = birthTime.split(':').map(Number);
-  const offsetHours = Math.abs(timezoneOffset) > 16 ? timezoneOffset / 60 : timezoneOffset;
-
-  const localMs = Date.UTC(year, month - 1, day, hours, minutes, 0);
-  const utcMs = localMs - offsetHours * 60 * 60 * 1000;
-  const utcDate = new Date(utcMs);
-
-  const utcBirthDate = utcDate.toISOString().slice(0, 10);
-  const utcBirthTime = `${utcDate.getUTCHours().toString().padStart(2, '0')}:${utcDate
-    .getUTCMinutes()
-    .toString()
-    .padStart(2, '0')}`;
-
-  return { utcBirthDate, utcBirthTime, appliedOffsetHours: offsetHours };
-}
 
 export async function POST(request: Request) {
   console.log('[Personality] Received request for dual-layer MBTI derivation');
@@ -51,7 +26,7 @@ export async function POST(request: Request) {
   
   try {
     const body = await request.json();
-    const { birthDate, birthTime, lat, lon, timezoneOffset, retrogradeOverlay } = body;
+    const { birthDate, birthTime, lat, lon, retrogradeOverlay } = body;
     
     if (!birthDate || !birthTime) {
       return NextResponse.json(
@@ -60,24 +35,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const isNorfolkValidationInput =
-      birthDate === '1983-08-14' &&
-      birthTime?.startsWith('12:21') &&
-      Math.abs((lat ?? 0) - 36.85) < 1 &&
-      Math.abs((lon ?? 0) - -76.29) < 1;
-
-    const inferredTimezoneOffset =
-      typeof timezoneOffset === 'number'
-        ? timezoneOffset
-        : isNorfolkValidationInput
-          ? -4
-          : undefined;
-
-    const { utcBirthDate, utcBirthTime, appliedOffsetHours } = normalizeUtcBirth(
-      birthDate,
-      birthTime,
-      inferredTimezoneOffset
-    );
+        const { utcBirthDate, utcBirthTime, appliedOffsetHours, timeZone } = normalizeBirthTimeFromCoordinates(birthDate, birthTime, lat == null || String(lat).trim() === '' ? Number.NaN : Number(lat), lon == null || String(lon).trim() === '' ? Number.NaN : Number(lon));
 
     // Calculate natal birth chart
     let natalChart: BirthChartData;
@@ -130,6 +88,7 @@ export async function POST(request: Request) {
         finalType: mbtiDual.type,
         finalConfidence: mbtiDual.confidence,
         timezoneOffsetHours: appliedOffsetHours,
+        birthTimeZone: timeZone,
         dualOverlay,
         dualOverlayBase,
         dualOverlayRx,
@@ -140,7 +99,7 @@ export async function POST(request: Request) {
     const errorMessage = error instanceof Error ? error.message : 'Unknown error';
     return NextResponse.json(
       { success: false, error: errorMessage },
-      { status: 500 }
+      { status: error instanceof RangeError ? 400 : 500 }
     );
   }
 }

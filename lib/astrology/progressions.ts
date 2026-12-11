@@ -22,12 +22,12 @@ export interface ProgressionEvent {
 
 // Convert calendar date to Julian Day
 function dateToJulianDay(date: Date): number {
-  const a = Math.floor((14 - (date.getMonth() + 1)) / 12);
-  const y = date.getFullYear() + 4800 - a;
-  const m = date.getMonth() + 1 + 12 * a - 3;
+  const a = Math.floor((14 - (date.getUTCMonth() + 1)) / 12);
+  const y = date.getUTCFullYear() + 4800 - a;
+  const m = date.getUTCMonth() + 1 + 12 * a - 3;
 
   let jd =
-    date.getDate() +
+    date.getUTCDate() +
     Math.floor((153 * m + 2) / 5) +
     365 * y +
     Math.floor(y / 4) -
@@ -36,9 +36,9 @@ function dateToJulianDay(date: Date): number {
     32045;
 
   // Add time component
-  const hours = date.getHours();
-  const minutes = date.getMinutes();
-  const seconds = date.getSeconds();
+  const hours = date.getUTCHours();
+  const minutes = date.getUTCMinutes();
+  const seconds = date.getUTCSeconds();
   const fractionalDay =
     (hours - 12) / 24 + minutes / 1440 + seconds / 86400;
 
@@ -236,7 +236,7 @@ export function getProgressionInYears(
 ): ProgressedChart {
   const birthDate = new Date(chartData.birthData.birthDate);
   const targetDate = new Date(birthDate);
-  targetDate.setFullYear(birthDate.getFullYear() + yearsInFuture);
+  targetDate.setUTCFullYear(birthDate.getUTCFullYear() + yearsInFuture);
 
   return calculateProgressedChart(chartData, targetDate);
 }

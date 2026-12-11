@@ -110,7 +110,6 @@ export function useStorms() {
       const isCurrent = begin();
       setLoading(true);
       setError(null);
-      const timezoneOffsetHours = -new Date().getTimezoneOffset() / 60;
       const clientDate = getLocalCalendarDate();
 
       try {
@@ -141,7 +140,6 @@ export function useStorms() {
             birthTime: birthData.time,
             lat: birthData.latitude,
             lon: birthData.longitude,
-            timezoneOffset: timezoneOffsetHours,
             clientDate,
             mbtiType: mbtiType ?? null,
             daysAhead,

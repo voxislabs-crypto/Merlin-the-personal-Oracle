@@ -94,7 +94,7 @@ export function getChineseInsight(
 
   // Check for birth year animal (from natal chart birth date)
   if (natal.birthData?.birthDate) {
-    const birthYear = new Date(natal.birthData.birthDate).getFullYear();
+    const birthYear = new Date(natal.birthData.birthDate).getUTCFullYear();
     const birthAnimal = getChineseYear(birthYear);
     themes.push(birthAnimal.toLowerCase());
   }

@@ -67,7 +67,6 @@ export function useInterpretations() {
       setLoading(true);
       setError(null);
       setCacheHit(false);
-      const timezoneOffsetHours = -new Date().getTimezoneOffset() / 60;
 
       try {
         const response = await fetch('/api/interpret', {
@@ -81,7 +80,6 @@ export function useInterpretations() {
             mode: mode,
             userId: options?.userId,
             mbtiType: options?.mbtiType,
-            timezoneOffset: timezoneOffsetHours,
           })
         });
 

@@ -80,7 +80,6 @@ export function useForecast() {
     const isCurrent = begin();
     setLoading(true);
     setError(null);
-    const timezoneOffsetHours = -new Date().getTimezoneOffset() / 60;
     // Always stamp local calendar day so midnight roll-over fetches a new day
     const clientDate = getLocalCalendarDate();
 
@@ -93,7 +92,6 @@ export function useForecast() {
           birthTime: birthData.time,
           lat: birthData.latitude,
           lon: birthData.longitude,
-          timezoneOffset: timezoneOffsetHours,
           clientDate,
           mbtiType: options?.mbtiType,
           userId: options?.userId,

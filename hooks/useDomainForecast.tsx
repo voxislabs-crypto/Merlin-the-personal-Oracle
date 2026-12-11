@@ -30,7 +30,6 @@ export function useDomainForecast() {
       const isCurrent = begin();
       setLoading(true);
       setError(null);
-      const timezoneOffsetHours = -new Date().getTimezoneOffset() / 60;
 
       try {
         const response = await fetch('/api/domain-forecast', {
@@ -41,7 +40,6 @@ export function useDomainForecast() {
             birthTime: birthData.time,
             lat: birthData.latitude,
             lon: birthData.longitude,
-            timezoneOffset: timezoneOffsetHours,
             clientDate: getLocalCalendarDate(),
             mbtiType: options?.mbtiType,
             userId: options?.userId,

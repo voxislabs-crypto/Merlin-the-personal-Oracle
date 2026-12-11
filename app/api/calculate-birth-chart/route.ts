@@ -4,6 +4,7 @@ import { calculateBirthChart as calculateSwissBirthChart } from '@/lib/engine';
 import { calculateBirthChart as calculateFallbackBirthChart } from '@/lib/engine-fallback';
 import { EphemerisUnavailableError, readChartCalculationSource } from '@/lib/chart-provenance';
 import { getMBTIDual } from '@/lib/personality/fusion';
+import { normalizeBirthTimeFromCoordinates } from '@/lib/astrology/birth-timezone.server';
 import {
   consumeChartQuota,
   getChartQuotaStatus,
@@ -13,37 +14,12 @@ import {
 
 type ChartSource = 'swiss-real' | 'mock-fallback';
 
-function normalizeUtcBirth(
-  birthDate: string,
-  birthTime: string,
-  timezoneOffset?: number
-) {
-  if (typeof timezoneOffset !== 'number' || Number.isNaN(timezoneOffset)) {
-    return { utcBirthDate: birthDate, utcBirthTime: birthTime, appliedOffsetHours: null as number | null };
-  }
-
-  const [year, month, day] = birthDate.split('-').map(Number);
-  const [hours, minutes] = birthTime.split(':').map(Number);
-  const offsetHours = Math.abs(timezoneOffset) > 16 ? timezoneOffset / 60 : timezoneOffset;
-
-  const localMs = Date.UTC(year, month - 1, day, hours, minutes, 0);
-  const utcMs = localMs - offsetHours * 60 * 60 * 1000;
-  const utcDate = new Date(utcMs);
-
-  const utcBirthDate = utcDate.toISOString().slice(0, 10);
-  const utcBirthTime = `${utcDate.getUTCHours().toString().padStart(2, '0')}:${utcDate
-    .getUTCMinutes()
-    .toString()
-    .padStart(2, '0')}`;
-
-  return { utcBirthDate, utcBirthTime, appliedOffsetHours: offsetHours };
-}
 
 function tagSourceMetadata(
   chartData: any,
   source: ChartSource,
   timezoneOffsetHours: number | null,
-  extras?: { inputBirthDate?: string; inputBirthTime?: string; utcBirthDate?: string; utcBirthTime?: string },
+  extras?: { inputBirthDate?: string; inputBirthTime?: string; utcBirthDate?: string; utcBirthTime?: string; timeZone?: string },
 ) {
   return {
     ...chartData,
@@ -56,6 +32,7 @@ function tagSourceMetadata(
       ...(extras?.inputBirthTime ? { inputBirthTime: extras.inputBirthTime } : {}),
       ...(extras?.utcBirthDate ? { utcBirthDate: extras.utcBirthDate } : {}),
       ...(extras?.utcBirthTime ? { utcBirthTime: extras.utcBirthTime } : {}),
+      ...(extras?.timeZone ? { birthTimeZone: extras.timeZone } : {}),
     },
   };
 }
@@ -64,15 +41,22 @@ function tagSourceMetadata(
 export async function POST(request: Request) {
   try {
     const body = await request.json();
-    const { birthDate, birthTime, lat, lon, timezoneOffset, purpose } = body;
+    const { birthDate, birthTime, lat, lon, purpose } = body;
     const isLandingPreview = purpose === 'landing-preview';
     
     console.log('[API] Calculate birth chart request:', { birthDate, birthTime, lat, lon });
     
-    if (!birthDate || !birthTime || lat === undefined || lon === undefined) {
+    if (!birthDate || !birthTime || lat == null || lon == null || String(lat).trim() === '' || String(lon).trim() === '' || !Number.isFinite(Number(lat)) || !Number.isFinite(Number(lon))) {
       console.error('[API] Missing required parameters:', { birthDate, birthTime, lat, lon });
       return NextResponse.json({ success: false, error: 'Missing required parameters' }, { status: 400 });
     }
+
+    const { utcBirthDate, utcBirthTime, timeZone, appliedOffsetHours } = normalizeBirthTimeFromCoordinates(
+      birthDate,
+      birthTime,
+      Number(lat),
+      Number(lon)
+    );
 
     // Unique-natal cap (anti household sharing). Same birth data is free.
     // Synastry partner charts are not a second household natal — don't consume a slot.
@@ -103,28 +87,11 @@ export async function POST(request: Request) {
       return NextResponse.json(denied.body, { status: denied.status });
     }
 
-    const isNorfolkValidationInput =
-      birthDate === '1983-08-14' &&
-      birthTime?.startsWith('12:21') &&
-      Math.abs((lat ?? 0) - 36.85) < 1 &&
-      Math.abs((lon ?? 0) - -76.29) < 1;
 
-    const inferredTimezoneOffset =
-      typeof timezoneOffset === 'number'
-        ? timezoneOffset
-        : isNorfolkValidationInput
-          ? -4
-          : undefined;
-
-    const { utcBirthDate, utcBirthTime, appliedOffsetHours } = normalizeUtcBirth(
-      birthDate,
-      birthTime,
-      inferredTimezoneOffset
-    );
 
     console.log('[API] Normalized birth datetime:', {
       input: `${birthDate} ${birthTime}`,
-      timezoneOffset,
+      timeZone,
       utcBirthDate,
       utcBirthTime,
       lat,
@@ -136,6 +103,7 @@ export async function POST(request: Request) {
       inputBirthTime: birthTime,
       utcBirthDate,
       utcBirthTime,
+      timeZone,
     };
 
     // Prefer local Swiss Ephemeris engine
@@ -154,17 +122,6 @@ export async function POST(request: Request) {
       );
 
       const moonSign = swissData?.positions?.find((p: any) => p.name === 'Moon')?.sign;
-      if (isNorfolkValidationInput && (moonSign === 'Sagittarius' || moonSign === 'Capricorn')) {
-        console.error('[API] Moon sign sanity check failed for Norfolk input:', {
-          moonSign,
-          birthDate,
-          birthTime,
-          timezoneOffset,
-          lat,
-          lon,
-        });
-      }
-
       if (readChartCalculationSource(swissData) === 'mock-fallback') {
         throw new EphemerisUnavailableError('Swiss engine returned a demo chart');
       }
@@ -227,6 +184,6 @@ export async function POST(request: Request) {
   } catch (error) {
     console.error('[API] Calculate birth chart error:', error);
     const errorMessage = error instanceof Error ? error.message : 'Failed to calculate birth chart';
-    return NextResponse.json({ success: false, error: errorMessage, details: String(error) }, { status: 500 });
+    return NextResponse.json({ success: false, error: errorMessage, details: String(error) }, { status: error instanceof RangeError ? 400 : 500 });
   }
 }

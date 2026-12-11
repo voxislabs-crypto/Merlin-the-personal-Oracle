@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { normalizeBirthTimeFromCoordinates } from '@/lib/astrology/birth-timezone.server';
 
 import { assembleAtmosphereInput } from '@/lib/atmosphere/assemble-input';
 import { computeDaySkyPressure } from '@/lib/atmosphere/global-pressure';
@@ -41,28 +42,6 @@ function parseMbtiType(value: unknown): MBTIType | undefined {
   if (typeof value !== 'string') return undefined;
   const normalized = value.toUpperCase();
   return VALID_MBTI_TYPES.has(normalized) ? (normalized as MBTIType) : undefined;
-}
-
-function normalizeUtcBirth(birthDate: string, birthTime: string, timezoneOffset?: number) {
-  if (typeof timezoneOffset !== 'number' || Number.isNaN(timezoneOffset)) {
-    return { utcBirthDate: birthDate, utcBirthTime: birthTime, appliedOffsetHours: null as number | null };
-  }
-
-  const [year, month, day] = birthDate.split('-').map(Number);
-  const [hours, minutes] = birthTime.split(':').map(Number);
-  const offsetHours = Math.abs(timezoneOffset) > 16 ? timezoneOffset / 60 : timezoneOffset;
-
-  const localMs = Date.UTC(year, month - 1, day, hours, minutes, 0);
-  const utcMs = localMs - offsetHours * 60 * 60 * 1000;
-  const utcDate = new Date(utcMs);
-
-  const utcBirthDate = utcDate.toISOString().slice(0, 10);
-  const utcBirthTime = `${utcDate.getUTCHours().toString().padStart(2, '0')}:${utcDate
-    .getUTCMinutes()
-    .toString()
-    .padStart(2, '0')}`;
-
-  return { utcBirthDate, utcBirthTime, appliedOffsetHours: offsetHours };
 }
 
 function mapPredictiveBundle(
@@ -172,7 +151,6 @@ export async function POST(request: Request) {
       birthTime,
       lat,
       lon,
-      timezoneOffset,
       mbtiType,
       mbtiMask,
       userId,
@@ -185,20 +163,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ success: false, error: 'Missing birth date or time' }, { status: 400 });
     }
 
-    const isNorfolkValidationInput =
-      birthDate === '1983-08-14' &&
-      birthTime?.startsWith('12:21') &&
-      Math.abs((lat ?? 0) - 36.85) < 1 &&
-      Math.abs((lon ?? 0) - -76.29) < 1;
-
-    const inferredTimezoneOffset =
-      typeof timezoneOffset === 'number'
-        ? timezoneOffset
-        : isNorfolkValidationInput
-          ? -4
-          : undefined;
-
-    const { utcBirthDate, utcBirthTime } = normalizeUtcBirth(birthDate, birthTime, inferredTimezoneOffset);
+        const { utcBirthDate, utcBirthTime, appliedOffsetHours, timeZone } = normalizeBirthTimeFromCoordinates(birthDate, birthTime, lat == null || String(lat).trim() === '' ? Number.NaN : Number(lat), lon == null || String(lon).trim() === '' ? Number.NaN : Number(lon));
 
     let natalChart: BirthChartData;
 
@@ -346,11 +311,11 @@ export async function POST(request: Request) {
       success: true,
       ...(personaNeutral ? { personaNeutral: true } : {}),
       source,
-      data: packet,
+      data: { ...packet, timezoneOffsetHours: appliedOffsetHours, birthTimeZone: timeZone },
     });
   } catch (error) {
     console.error('[Atmosphere] Error generating atmosphere packet:', error);
     const message = error instanceof Error ? error.message : 'Unknown error';
-    return NextResponse.json({ success: false, error: message }, { status: 500 });
+    return NextResponse.json({ success: false, error: message }, { status: error instanceof RangeError ? 400 : 500 });
   }
 }

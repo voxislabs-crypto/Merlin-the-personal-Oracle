@@ -8,29 +8,8 @@ import { calculateBirthChart } from '@/lib/engine';
 import { calculateBirthChart as calculateBirthChartFallback } from '@/lib/engine-fallback';
 import { chartSourceOf } from '@/lib/chart-provenance';
 import { validateFeatureAccess } from '@/lib/subscription-validation';
-import { normalizeUtcBirth } from '@/lib/astrology/returns-utils';
+import { normalizeBirthTimeFromCoordinates } from '@/lib/astrology/birth-timezone.server';
 import type { BirthChartData } from '@/types/astrology';
-
-function normalizeUtcBirthLegacy(birthDate: string, birthTime: string, timezoneOffset?: number) {
-  if (typeof timezoneOffset !== 'number' || Number.isNaN(timezoneOffset)) {
-    return { utcBirthDate: birthDate, utcBirthTime: birthTime };
-  }
-
-  const [year, month, day] = birthDate.split('-').map(Number);
-  const [hours, minutes] = birthTime.split(':').map(Number);
-  const offsetHours = Math.abs(timezoneOffset) > 16 ? timezoneOffset / 60 : timezoneOffset;
-  const localMs = Date.UTC(year, month - 1, day, hours, minutes, 0);
-  const utcMs = localMs - offsetHours * 60 * 60 * 1000;
-  const utcDate = new Date(utcMs);
-
-  return {
-    utcBirthDate: utcDate.toISOString().slice(0, 10),
-    utcBirthTime: `${utcDate.getUTCHours().toString().padStart(2, '0')}:${utcDate
-      .getUTCMinutes()
-      .toString()
-      .padStart(2, '0')}`,
-  };
-}
 
 export async function POST(request: Request) {
   const hasAccess = await validateFeatureAccess('canAccessForecast');
@@ -47,35 +26,43 @@ export async function POST(request: Request) {
 
   try {
     const body = await request.json();
-    const { birthDate, birthTime, lat, lon, timezoneOffset, clientDate, clientNow } = body;
+    const { birthDate, birthTime, lat, lon, clientDate, clientNow } = body;
 
-    if (!birthDate || !birthTime) {
+    if (!birthDate || !birthTime || lat == null || lon == null || String(lat).trim() === '' || String(lon).trim() === '' || !Number.isFinite(Number(lat)) || !Number.isFinite(Number(lon))) {
       return NextResponse.json(
-        { success: false, error: 'Missing birth date or time' },
+        { success: false, error: 'Missing or invalid birth date, time, or coordinates' },
         { status: 400 }
       );
     }
 
-    const { utcBirthDate, utcBirthTime } = normalizeUtcBirth(
-      birthDate as string,
-      birthTime as string,
-      timezoneOffset
-    );
+    let normalizedBirth;
+    try {
+      normalizedBirth = normalizeBirthTimeFromCoordinates(
+        birthDate as string,
+        birthTime as string,
+        Number(lat),
+        Number(lon),
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Invalid birthplace date/time.';
+      return NextResponse.json({ success: false, error: message }, { status: 400 });
+    }
+    const { utcBirthDate, utcBirthTime, timeZone } = normalizedBirth;
 
     let natalChart: BirthChartData;
     try {
       natalChart = calculateBirthChart(
         utcBirthDate,
         utcBirthTime,
-        (lat as number) || 0,
-        (lon as number) || 0
+        Number(lat),
+        Number(lon)
       ) as BirthChartData;
     } catch {
       natalChart = calculateBirthChartFallback(
         utcBirthDate,
         utcBirthTime,
-        (lat as number) || 0,
-        (lon as number) || 0
+        Number(lat),
+        Number(lon)
       ) as BirthChartData;
     }
     const source = chartSourceOf(natalChart);
@@ -100,8 +87,8 @@ export async function POST(request: Request) {
     const solarReturn = computeSolarReturnBriefing({
       birthDate: birthDate as string,
       birthTime: utcBirthTime,
-      lat: (lat as number) || 0,
-      lon: (lon as number) || 0,
+      lat: Number(lat),
+      lon: Number(lon),
       natalSunLongitude: natalSun.longitude,
       ascendantSign: natalChart.ascendant?.sign || 'Unknown',
       referenceDate,
@@ -110,8 +97,8 @@ export async function POST(request: Request) {
     const lunarReturn = computeLunarReturnWeather({
       birthDate: birthDate as string,
       birthTime: utcBirthTime,
-      lat: (lat as number) || 0,
-      lon: (lon as number) || 0,
+      lat: Number(lat),
+      lon: Number(lon),
       natalMoonLongitude: natalMoon.longitude,
       referenceDate,
     });
@@ -120,6 +107,10 @@ export async function POST(request: Request) {
       success: true,
       source,
       data: {
+        birthTimeZone: timeZone,
+        timezoneOffsetHours: normalizedBirth.appliedOffsetHours,
+        utcBirthDate,
+        utcBirthTime,
         solarReturn,
         lunarReturn,
         solarSynthesis: solarReturn

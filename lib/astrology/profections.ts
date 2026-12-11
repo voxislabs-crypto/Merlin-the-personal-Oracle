@@ -77,7 +77,7 @@ export function buildThemeOfYear(age: number, profectedSign: ZodiacSignName, tim
 }
 
 export function computeAgeYears(birthDate: string, referenceDate: Date = new Date()): number {
-  const birth = new Date(birthDate.includes('T') ? birthDate : `${birthDate}T12:00:00`);
+  const birth = new Date(birthDate.includes('T') ? birthDate : `${birthDate}T12:00:00Z`);
   if (Number.isNaN(birth.getTime())) {
     return 0;
   }

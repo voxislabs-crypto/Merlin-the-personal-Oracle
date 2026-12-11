@@ -31,7 +31,6 @@ describe('/api/interpret POST', () => {
         lat: 36.8468,
         lon: -76.2855,
         mode: 'traditional',
-        timezoneOffset: -4,
       }),
     } as unknown as Request;
 
@@ -47,5 +46,24 @@ describe('/api/interpret POST', () => {
     expect(body.data?.natalSynthesis?.claims?.some((claim: { id: string }) => claim.id === 'point:South Node')).toBe(true);
     expect(body.data?.natalSynthesis?.claims?.some((claim: { id: string }) => claim.id === 'point:Chiron')).toBe(true);
     expect(body.data?.planetInterpretations?.length).toBeGreaterThan(0);
+  });
+
+  it('rejects a nonexistent birthplace wall time with HTTP 400', async () => {
+    const request = {
+      json: async () => ({
+        birthDate: '2026-03-08',
+        birthTime: '02:30',
+        lat: 36.8468,
+        lon: -76.2855,
+        mode: 'traditional',
+      }),
+    } as unknown as Request;
+
+    const response = await POST(request);
+    const body = await response.json();
+
+    expect(response.status).toBe(400);
+    expect(body.success).toBe(false);
+    expect(body.error).toMatch(/does not exist/i);
   });
 });

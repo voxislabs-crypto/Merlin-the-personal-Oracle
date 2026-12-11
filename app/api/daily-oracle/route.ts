@@ -8,6 +8,7 @@ import { BirthChartData } from '@/types/astrology';
 import { detectPatternFromText, getPatternMirror, logInteractionEvent } from '@/lib/pattern-mirror';
 import { applyMerlinTone } from '@/lib/tone-engine';
 import { dailyOracleOpener } from '@/lib/daily-oracle-copy';
+import { normalizeBirthTimeFromCoordinates } from '@/lib/astrology/birth-timezone.server';
 
 interface DailyOracleRequest {
   userId?: string;
@@ -159,8 +160,8 @@ export async function POST(request: Request) {
       userId,
       birthDate,
       birthTime,
-      lat = 0,
-      lon = 0,
+      lat,
+      lon,
       birthChart,
       truthBomb = false,
       clientDate,
@@ -169,12 +170,38 @@ export async function POST(request: Request) {
     let chart: BirthChartData | null = birthChart || null;
     let source = chart ? readChartCalculationSource(chart) : null;
 
+    let birthTimeZone: string | undefined;
+    let timezoneOffsetHours: number | undefined;
     if (!chart && birthDate && birthTime) {
-      try {
-        chart = calculateBirthChart(birthDate, birthTime, lat, lon) as BirthChartData;
-      } catch {
-        chart = calculateBirthChartFallback(birthDate, birthTime, lat, lon) as BirthChartData;
+      if (lat == null || lon == null || !Number.isFinite(Number(lat)) || !Number.isFinite(Number(lon))) {
+        return NextResponse.json({ success: false, error: 'Valid birthplace coordinates are required to calculate a natal chart' }, { status: 400 });
       }
+      let normalizedBirth: ReturnType<typeof normalizeBirthTimeFromCoordinates>;
+      try {
+        normalizedBirth = normalizeBirthTimeFromCoordinates(birthDate, birthTime, Number(lat), Number(lon));
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Invalid birthplace date/time.';
+        return NextResponse.json({ success: false, error: message }, { status: 400 });
+      }
+      birthTimeZone = normalizedBirth.timeZone;
+      timezoneOffsetHours = normalizedBirth.appliedOffsetHours;
+      try {
+        chart = calculateBirthChart(normalizedBirth.utcBirthDate, normalizedBirth.utcBirthTime, Number(lat), Number(lon)) as BirthChartData;
+      } catch {
+        chart = calculateBirthChartFallback(normalizedBirth.utcBirthDate, normalizedBirth.utcBirthTime, Number(lat), Number(lon)) as BirthChartData;
+      }
+      chart = {
+        ...chart,
+        metadata: {
+          ...(chart.metadata || {}),
+          inputBirthDate: birthDate,
+          inputBirthTime: birthTime,
+          utcBirthDate: normalizedBirth.utcBirthDate,
+          utcBirthTime: normalizedBirth.utcBirthTime,
+          birthTimeZone: normalizedBirth.timeZone,
+          timezoneOffsetHours: normalizedBirth.appliedOffsetHours,
+        },
+      };
       source = chartSourceOf(chart);
     }
 
@@ -237,6 +264,8 @@ export async function POST(request: Request) {
         path: context?.arcPath,
         level: context?.arcLevel,
         dominantPattern: patternMirror?.dominant || null,
+        birthTimeZone: birthTimeZone || chart.metadata?.birthTimeZone,
+        timezoneOffsetHours: timezoneOffsetHours ?? chart.metadata?.timezoneOffsetHours,
       },
     });
   } catch (error) {

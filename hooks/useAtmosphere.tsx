@@ -28,8 +28,6 @@ export function useAtmosphere() {
       setLoading(true);
       setError(null);
 
-      const timezoneOffsetHours = -new Date().getTimezoneOffset() / 60;
-
       try {
         const response = await fetch('/api/atmosphere', {
           method: 'POST',
@@ -39,7 +37,6 @@ export function useAtmosphere() {
             birthTime: birthData.time,
             lat: birthData.latitude,
             lon: birthData.longitude,
-            timezoneOffset: timezoneOffsetHours,
             clientDate: options?.clientDate || getLocalCalendarDate(),
             mbtiType: options?.mbtiType,
             mbtiMask: options?.mbtiMask,

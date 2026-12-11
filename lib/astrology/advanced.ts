@@ -1426,7 +1426,7 @@ export const getProgressed = (
 ): ProgressedChart => {
   const currentDate = new Date();
   const progressedDate = birthDate ? new Date(birthDate) : new Date();
-  progressedDate.setFullYear(progressedDate.getFullYear() + years);
+  progressedDate.setUTCFullYear(progressedDate.getUTCFullYear() + years);
 
   // Calculate progressed positions using secondary progressions (1 day = 1 year)
   const progressedPositions = natal.map((p) => {

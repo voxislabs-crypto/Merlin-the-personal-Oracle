@@ -105,14 +105,11 @@ export function AdvancedForecastDisplay({
       if (!normalizedBirth) {
         throw new Error("Birth data is incomplete for advanced forecasting")
       }
-
-      const timezoneOffset = -new Date().getTimezoneOffset() / 60
       const response = await fetch("/api/transits", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...normalizedBirth,
-          timezoneOffset,
           mbtiType: personality,
         }),
       })
