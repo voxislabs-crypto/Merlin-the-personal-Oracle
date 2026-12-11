@@ -226,7 +226,7 @@ describe('chart evidence extraction', () => {
 
     expect(first).toEqual(second);
     expect(first.versions).toEqual({
-      schema: '1.1.0',
+      schema: '1.2.0',
       engine: '1.1.0',
       rankingModel: 'v1-heuristic-salience',
     });
@@ -391,6 +391,10 @@ describe('chart evidence extraction', () => {
     expect(packet.provenance.calculationSource).toBe('mock-fallback');
     expect(packet.provenance.reliability).toBe('low');
     expect(packet.evidence.every((record) => record.reliability === 'low')).toBe(true);
+    expect(recordById(packet, 'point:Chiron')).toBeUndefined();
+    expect(recordById(packet, 'point:South Node')).toBeUndefined();
+    expect(packet.coverage.find((item) => item.field === 'points.chiron')?.status).toBe('not-provided');
+    expect(packet.coverage.find((item) => item.field === 'points.south-node')?.status).toBe('not-provided');
     expect(packet.evidence.some((record) => record.category === 'retrograde')).toBe(false);
     expect(extractChartEvidence(changedRandomFields).evidence).toEqual(packet.evidence);
     expect(
@@ -420,6 +424,17 @@ describe('chart evidence extraction', () => {
       method: 'mean-node-antipode',
     }));
     expect(recordById(packet, 'point:Chiron')?.category).toBe('calculated-point');
+    const northNode = norfolkChart.positions.find((position) => position.name === 'North Node');
+    const southNode = norfolkChart.positions.find((position) => position.name === 'South Node');
+    const chiron = norfolkChart.positions.find((position) => position.name === 'Chiron');
+    expect(northNode).toBeDefined();
+    expect(southNode).toBeDefined();
+    expect(chiron).toBeDefined();
+    expect(Math.abs((((southNode!.longitude - northNode!.longitude + 540) % 360) - 180))).toBeCloseTo(180, 6);
+    expect(recordById(packet, 'point:Chiron')?.sourceRefs[0]).toEqual(expect.objectContaining({
+      kind: 'planet-position',
+      planet: 'Chiron',
+    }));
     expect(packet.coverage.find((item) => item.field === 'points.south-node')?.status).toBe('available');
     expect(packet.coverage.find((item) => item.field === 'points.chiron')?.status).toBe('available');
     expect(packet.coverage.find((item) => item.field === 'progressions')?.status).toBe('excluded');
@@ -968,6 +983,7 @@ describe('chart evidence extraction', () => {
     expect(placidusPacket.coverage.find((item) => item.field === 'houses-and-angles')?.status).toBe(
       'available',
     );
+    expect(placidusPacket.provenance).toMatchObject({ houseSystem: 'Placidus', houseSystemSource: 'declared' });
     expect(placidusPacket.evidence.some((record) => record.category === 'planetary-placement' && record.facts.house === 1)).toBe(true);
 
     const equalAscendant = 45;
@@ -980,6 +996,7 @@ describe('chart evidence extraction', () => {
         315,
       ),
     );
+    expect(equalPacket.provenance).toMatchObject({ houseSystem: 'Equal', houseSystemSource: 'declared' });
     expect(equalPacket.coverage.find((item) => item.field === 'houses-and-angles')?.status).toBe(
       'available',
     );
@@ -987,6 +1004,7 @@ describe('chart evidence extraction', () => {
     const wholeSignPacket = extractChartEvidence(
       chartWithHouseSystem(norfolkChart, 'Whole Sign', houseCusps(30), 45, 315),
     );
+    expect(wholeSignPacket.provenance).toMatchObject({ houseSystem: 'Whole Sign', houseSystemSource: 'declared' });
     expect(wholeSignPacket.coverage.find((item) => item.field === 'houses-and-angles')?.status).toBe(
       'available',
     );
@@ -1024,6 +1042,7 @@ describe('chart evidence extraction', () => {
     );
     expect(wholeSignCoverage?.status).toBe('available');
     expect(wholeSignCoverage?.reason).toContain('Whole Sign');
+    expect(wholeSignPacket.provenance).toMatchObject({ houseSystem: 'Whole Sign', houseSystemSource: 'inferred' });
 
     const inferredEqual = Object.assign({}, norfolkChart, {
       houses: houseCusps(45),
@@ -1035,6 +1054,7 @@ describe('chart evidence extraction', () => {
     );
     expect(equalCoverage?.status).toBe('available');
     expect(equalCoverage?.reason).toContain('Equal');
+    expect(extractChartEvidence(inferredEqual).provenance).toMatchObject({ houseSystem: 'Equal', houseSystemSource: 'inferred' });
 
     const unsupported = Object.assign({}, norfolkChart, {
       metadata: { ...norfolkChart.metadata, houseSystem: 'Koch' },

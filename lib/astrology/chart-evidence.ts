@@ -44,7 +44,7 @@ import type {
   EvidenceReliability,
 } from '@/types/chart-evidence';
 
-export const CHART_EVIDENCE_SCHEMA_VERSION = '1.1.0';
+export const CHART_EVIDENCE_SCHEMA_VERSION = '1.2.0';
 export const CHART_EVIDENCE_ENGINE_VERSION = '1.1.0';
 export const CHART_EVIDENCE_RANKING_MODEL = 'v1-heuristic-salience' as const;
 
@@ -299,7 +299,7 @@ function planetAliasesDiffer(chart: BirthChartData): boolean {
 function readHouseSystem(
   chart: BirthChartData,
   source: ChartCalculationSource,
-): { system?: SupportedHouseSystem; unsupported?: string } {
+): { system?: SupportedHouseSystem; unsupported?: string; source?: 'declared' | 'inferred' | 'defaulted' } {
   const extendedChart = chart as BirthChartData & {
     metadata?: BirthChartData['metadata'] & { houseSystem?: unknown };
     houseSystem?: BirthChartData['houseSystem'] & { system?: unknown };
@@ -307,7 +307,7 @@ function readHouseSystem(
   const declared =
     extendedChart.metadata?.houseSystem ?? extendedChart.houseSystem?.system;
   if (declared === 'Placidus' || declared === 'Whole Sign' || declared === 'Equal') {
-    return { system: declared };
+    return { system: declared, source: 'declared' };
   }
   if (
     declared === undefined &&
@@ -333,19 +333,19 @@ function readHouseSystem(
       firstCusp.minute === 0 &&
       firstCusp.sign === ascendant?.sign
     ) {
-      return { system: 'Whole Sign' };
+      return { system: 'Whole Sign', source: 'inferred' };
     }
     if (
       equalSpacing &&
       circularDistance(cusps[0], chart.ascendant.longitude) <=
         EVIDENCE_COORDINATE_TOLERANCE
     ) {
-      return { system: 'Equal' };
+      return { system: 'Equal', source: 'inferred' };
     }
-    return { system: 'Placidus' };
+    return { system: 'Placidus', source: 'inferred' };
   }
   if (declared === undefined) {
-    return source === 'swiss-real' ? { system: 'Placidus' } : {};
+    return source === 'swiss-real' ? { system: 'Placidus', source: 'defaulted' } : {};
   }
   return { unsupported: String(declared) };
 }
@@ -1807,6 +1807,7 @@ export function extractChartEvidence(chart: BirthChartData): ChartEvidencePacket
       hasBirthTime,
       birthTimeStatus: birthTimeState,
       locationStatus,
+      ...(houseGeometry?.valid && houseSystemSelection.system ? { houseSystem: houseSystemSelection.system, houseSystemSource: houseSystemSelection.source ?? 'defaulted' } : {}),
       ...(typeof chart.metadata?.ephemeris === 'string'
         ? { ephemeris: chart.metadata.ephemeris }
         : {}),

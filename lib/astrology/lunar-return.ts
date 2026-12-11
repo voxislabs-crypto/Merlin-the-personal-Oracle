@@ -83,6 +83,7 @@ export function findLunarReturnMoment(options: {
   natalMoonLongitude: number;
   startDate: Date;
   endDate: Date;
+  endTime?: string;
   birthTime: string;
 }): { date: string; time: string; orb: number } | null {
   return findReturnMomentInWindow({
@@ -90,6 +91,7 @@ export function findLunarReturnMoment(options: {
     startDate: options.startDate,
     endDate: options.endDate,
     time: options.birthTime || '12:00',
+    endTime: options.endTime,
     resolveLongitude: resolveBodyLongitude('Moon'),
     stepHours: 3,
   });
@@ -111,6 +113,7 @@ export function computeLunarReturnWeather(options: {
     natalMoonLongitude: options.natalMoonLongitude,
     startDate: searchStart,
     endDate: referenceDate,
+    endTime: `${String(referenceDate.getUTCHours()).padStart(2, '0')}:${String(referenceDate.getUTCMinutes()).padStart(2, '0')}`,
     birthTime: options.birthTime,
   });
 
@@ -123,7 +126,7 @@ export function computeLunarReturnWeather(options: {
 
   const activeReturn =
     currentReturn &&
-    daysBetween(new Date(`${currentReturn.date}T12:00:00`), referenceDate) <= Math.ceil(LUNAR_CYCLE_DAYS)
+    daysBetween(new Date(`${currentReturn.date}T12:00:00Z`), referenceDate) <= Math.ceil(LUNAR_CYCLE_DAYS)
       ? currentReturn
       : nextReturn;
 
@@ -148,7 +151,7 @@ export function computeLunarReturnWeather(options: {
   const emotionalTone = resolveEmotionalTone(moonSign, positions);
   const toneCopy = TONE_COPY[emotionalTone];
 
-  const returnDateObj = new Date(`${activeReturn.date}T12:00:00`);
+  const returnDateObj = new Date(`${activeReturn.date}T12:00:00Z`);
   const nextReturnDate = nextReturn
     ? nextReturn.date
     : formatDateYmd(addDays(returnDateObj, Math.round(LUNAR_CYCLE_DAYS)));
@@ -156,9 +159,10 @@ export function computeLunarReturnWeather(options: {
   return {
     returnDate: activeReturn.date,
     returnTime: activeReturn.time,
+    timeZone: 'UTC',
     nextReturnDate,
     daysIntoCycle: Math.max(0, daysBetween(returnDateObj, referenceDate)),
-    daysUntilNextReturn: Math.max(0, daysBetween(referenceDate, new Date(`${nextReturnDate}T12:00:00`))),
+    daysUntilNextReturn: Math.max(0, daysBetween(referenceDate, new Date(`${nextReturnDate}T12:00:00Z`))),
     moonSign,
     ascendantSign,
     emotionalTone,

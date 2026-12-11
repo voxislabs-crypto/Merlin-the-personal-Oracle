@@ -12,6 +12,7 @@ export interface ReturnChartSynthesis {
   method: 'deterministic-evidence-synthesis';
   returnDate: string;
   returnTime: string;
+  timeZone: 'UTC';
   summary: string;
   claims: NatalInterpretiveClaim[];
   relationships: NatalClaimRelationshipRecord[];

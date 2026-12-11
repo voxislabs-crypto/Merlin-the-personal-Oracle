@@ -7,6 +7,7 @@ import { computeProfectionFromBirth } from '@/lib/astrology/profections';
 import { resolveBodyLongitude } from '@/lib/astrology/returns-ephemeris.server';
 import type { SolarReturnBriefing } from '@/lib/astrology/returns-types';
 import {
+  buildSolarReturnSearchWindow,
   daysBetween,
   findReturnMomentInWindow,
 } from '@/lib/astrology/returns-utils';
@@ -40,12 +41,21 @@ export function findSolarReturnMoment(options: {
   birthTime: string;
   targetYear?: number;
 }): { date: string; time: string; orb: number } | null {
-  const birth = new Date(`${options.birthDate}T12:00:00`);
+  const birthParts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(options.birthDate);
+  if (!birthParts) return null;
+  const birthYear = Number(birthParts[1]);
+  const birthMonth = Number(birthParts[2]) - 1;
+  const birthDay = Number(birthParts[3]);
+  const birth = new Date(Date.UTC(birthYear, birthMonth, birthDay, 12));
+  if (birth.getUTCFullYear() !== birthYear || birth.getUTCMonth() !== birthMonth || birth.getUTCDate() !== birthDay) return null;
   if (Number.isNaN(birth.getTime())) return null;
 
-  const targetYear = options.targetYear ?? new Date().getFullYear();
-  const windowStart = new Date(targetYear, birth.getMonth(), birth.getDate() - 2, 12, 0, 0);
-  const windowEnd = new Date(targetYear, birth.getMonth(), birth.getDate() + 2, 12, 0, 0);
+  const targetYear = options.targetYear ?? new Date().getUTCFullYear();
+  const searchWindow = buildSolarReturnSearchWindow(options.birthDate, targetYear);
+  if (!searchWindow) return null;
+  const { startDate: windowStart, endDate: windowEnd } = searchWindow;
+
+
 
   return findReturnMomentInWindow({
     natalLongitude: options.natalSunLongitude,
@@ -67,8 +77,14 @@ export function computeSolarReturnBriefing(options: {
   referenceDate?: Date;
 }): SolarReturnBriefing | null {
   const referenceDate = options.referenceDate ?? new Date();
-  const currentYear = referenceDate.getFullYear();
-  const birth = new Date(`${options.birthDate}T12:00:00`);
+  const currentYear = referenceDate.getUTCFullYear();
+  const birthParts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(options.birthDate);
+  if (!birthParts) return null;
+  const birthYear = Number(birthParts[1]);
+  const birthMonth = Number(birthParts[2]) - 1;
+  const birthDay = Number(birthParts[3]);
+  const birth = new Date(Date.UTC(birthYear, birthMonth, birthDay, 12));
+  if (birth.getUTCFullYear() !== birthYear || birth.getUTCMonth() !== birthMonth || birth.getUTCDate() !== birthDay) return null;
   if (Number.isNaN(birth.getTime())) return null;
 
   const thisYearMoment = findSolarReturnMoment({
@@ -79,8 +95,8 @@ export function computeSolarReturnBriefing(options: {
   });
 
   const nextYearMoment =
-    thisYearMoment &&
-    new Date(`${thisYearMoment.date}T${thisYearMoment.time}`) < referenceDate
+    (!thisYearMoment ||
+    new Date(`${thisYearMoment.date}T${thisYearMoment.time}:00Z`) < referenceDate)
       ? findSolarReturnMoment({
           natalSunLongitude: options.natalSunLongitude,
           birthDate: options.birthDate,
@@ -91,7 +107,7 @@ export function computeSolarReturnBriefing(options: {
 
   const activeMoment = (() => {
     if (!thisYearMoment) return nextYearMoment;
-    const momentDate = new Date(`${thisYearMoment.date}T${thisYearMoment.time}`);
+    const momentDate = new Date(`${thisYearMoment.date}T${thisYearMoment.time}:00Z`);
     if (momentDate < referenceDate && nextYearMoment) return nextYearMoment;
     return thisYearMoment;
   })();
@@ -116,7 +132,7 @@ export function computeSolarReturnBriefing(options: {
   const ascendantSign = chart.ascendant?.sign || options.ascendantSign || 'Unknown';
   const moonSign = moon?.sign || 'Unknown';
   const profection = computeProfectionFromBirth(options.ascendantSign, options.birthDate, referenceDate);
-  const returnDateObj = new Date(`${activeMoment.date}T${activeMoment.time}`);
+  const returnDateObj = new Date(`${activeMoment.date}T${activeMoment.time}:00Z`);
   const isUpcoming = returnDateObj >= referenceDate;
   const daysToReturn = isUpcoming ? daysBetween(referenceDate, returnDateObj) : 0;
   const daysSinceReturn = isUpcoming ? 0 : daysBetween(returnDateObj, referenceDate);
@@ -125,7 +141,8 @@ export function computeSolarReturnBriefing(options: {
   return {
     returnDate: activeMoment.date,
     returnTime: activeMoment.time,
-    returnYear: returnDateObj.getFullYear(),
+    timeZone: 'UTC',
+    returnYear: returnDateObj.getUTCFullYear(),
     daysToReturn,
     daysSinceReturn,
     isBirthdayWindow: windowDistance <= BIRTHDAY_WINDOW_DAYS,

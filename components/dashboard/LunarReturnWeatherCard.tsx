@@ -38,7 +38,7 @@ export function LunarReturnWeatherCard({ weather, loading = false, synthesisSumm
           <div>
             <p className="text-[10px] uppercase tracking-[0.24em] opacity-80">Lunar return weather</p>
             <p className="text-sm font-semibold">
-              Moon in {weather.moonSign} · day {weather.daysIntoCycle} of cycle
+              Moon in {weather.moonSign} · {weather.returnDate} {weather.returnTime} {weather.timeZone} · day {weather.daysIntoCycle} of cycle
             </p>
           </div>
         </div>

@@ -8,9 +8,10 @@ import { calculateBirthChart } from '@/lib/engine';
 import { calculateBirthChart as calculateBirthChartFallback } from '@/lib/engine-fallback';
 import { chartSourceOf } from '@/lib/chart-provenance';
 import { validateFeatureAccess } from '@/lib/subscription-validation';
+import { normalizeUtcBirth } from '@/lib/astrology/returns-utils';
 import type { BirthChartData } from '@/types/astrology';
 
-function normalizeUtcBirth(birthDate: string, birthTime: string, timezoneOffset?: number) {
+function normalizeUtcBirthLegacy(birthDate: string, birthTime: string, timezoneOffset?: number) {
   if (typeof timezoneOffset !== 'number' || Number.isNaN(timezoneOffset)) {
     return { utcBirthDate: birthDate, utcBirthTime: birthTime };
   }
@@ -46,7 +47,7 @@ export async function POST(request: Request) {
 
   try {
     const body = await request.json();
-    const { birthDate, birthTime, lat, lon, timezoneOffset, clientDate } = body;
+    const { birthDate, birthTime, lat, lon, timezoneOffset, clientDate, clientNow } = body;
 
     if (!birthDate || !birthTime) {
       return NextResponse.json(
@@ -90,14 +91,15 @@ export async function POST(request: Request) {
       );
     }
 
-    const referenceDate =
+    const parsedClientNow = typeof clientNow === 'string' ? new Date(clientNow) : null;
+    const referenceDate = parsedClientNow && Number.isFinite(parsedClientNow.getTime()) ? parsedClientNow : (
       typeof clientDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(clientDate)
-        ? new Date(`${clientDate}T12:00:00`)
-        : new Date();
+        ? new Date(`${clientDate}T12:00:00Z`)
+        : new Date());
 
     const solarReturn = computeSolarReturnBriefing({
       birthDate: birthDate as string,
-      birthTime: birthTime as string,
+      birthTime: utcBirthTime,
       lat: (lat as number) || 0,
       lon: (lon as number) || 0,
       natalSunLongitude: natalSun.longitude,
@@ -107,7 +109,7 @@ export async function POST(request: Request) {
 
     const lunarReturn = computeLunarReturnWeather({
       birthDate: birthDate as string,
-      birthTime: birthTime as string,
+      birthTime: utcBirthTime,
       lat: (lat as number) || 0,
       lon: (lon as number) || 0,
       natalMoonLongitude: natalMoon.longitude,

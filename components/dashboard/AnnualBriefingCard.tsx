@@ -44,7 +44,7 @@ export function AnnualBriefingCard({ briefing, loading = false, onAskMerlin, syn
           <h3 className="mt-1 text-lg font-bold text-amber-50">
             Solar return {briefing.returnYear} · {briefing.ascendantSign} rising
           </h3>
-          <p className="mt-1 text-xs text-amber-100/75">{countdownLabel}</p>
+          <p className="mt-1 text-xs text-amber-100/75">{countdownLabel} · {briefing.returnDate} {briefing.returnTime} {briefing.timeZone}</p>
         </div>
       </div>
 

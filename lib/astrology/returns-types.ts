@@ -4,6 +4,7 @@ import type { ReturnChartSynthesis } from '@/types/return-synthesis';
 export interface SolarReturnBriefing {
   returnDate: string;
   returnTime: string;
+  timeZone: 'UTC';
   returnYear: number;
   daysToReturn: number;
   daysSinceReturn: number;
@@ -23,6 +24,7 @@ export type LunarEmotionalTone = 'supportive' | 'volatile' | 'reflective' | 'ope
 export interface LunarReturnWeather {
   returnDate: string;
   returnTime: string;
+  timeZone: 'UTC';
   nextReturnDate: string;
   daysIntoCycle: number;
   daysUntilNextReturn: number;

@@ -14,6 +14,26 @@ jest.mock('@/lib/subscription-validation', () => ({
 }));
 
 import { POST } from '@/app/api/returns/route';
+import { normalizeUtcBirth } from '@/lib/astrology/returns-utils';
+
+describe('return birth-time normalization', () => {
+  it('rejects invalid birth timestamps and impossible timezone offsets', () => {
+    expect(() => normalizeUtcBirth('2026-02-30', '12:00', -6)).toThrow(RangeError);
+    expect(() => normalizeUtcBirth('2026-02-28', '25:00', -6)).toThrow(RangeError);
+    expect(() => normalizeUtcBirth('2026-02-28', '12:00', 15)).toThrow(RangeError);
+  });
+
+  it('converts local birth time to UTC and rolls across calendar boundaries', () => {
+    expect(normalizeUtcBirth('2026-01-01', '00:30', -6)).toEqual({
+      utcBirthDate: '2026-01-01',
+      utcBirthTime: '06:30',
+    });
+    expect(normalizeUtcBirth('2026-01-01', '00:30', 10)).toEqual({
+      utcBirthDate: '2025-12-31',
+      utcBirthTime: '14:30',
+    });
+  });
+});
 
 describe('/api/returns POST', () => {
   it('returns separate evidence-backed Solar and Lunar Return syntheses', async () => {
@@ -25,6 +45,7 @@ describe('/api/returns POST', () => {
         lon: -76.2855,
         timezoneOffset: -6,
         clientDate: '2026-12-11',
+        clientNow: '2026-12-11T18:00:00.000Z',
       }),
     } as unknown as Request;
 

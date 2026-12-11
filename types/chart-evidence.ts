@@ -318,6 +318,8 @@ export interface ChartEvidencePacket {
     hasBirthTime: boolean;
     birthTimeStatus: 'available' | 'missing' | 'invalid';
     locationStatus: 'available' | 'missing' | 'invalid';
+    houseSystem?: 'Placidus' | 'Whole Sign' | 'Equal';
+    houseSystemSource?: 'declared' | 'inferred' | 'defaulted';
   };
   evidence: ChartEvidenceRecord[];
   coverage: ChartEvidenceCoverage[];
