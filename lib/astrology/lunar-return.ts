@@ -165,6 +165,7 @@ export function computeLunarReturnWeather(options: {
     headline: toneCopy.headline,
     guidance: toneCopy.guidance,
     highlights: buildLunarHighlights(positions),
+    chart,
     calculationSource: chartSourceOf(chart),
   };
 }

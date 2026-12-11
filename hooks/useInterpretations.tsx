@@ -1,6 +1,7 @@
 import { useState, useCallback } from 'react';
 import { BirthData } from '@/components/astrology/BirthChartCalculator';
 import { useLatestRequest } from '@/hooks/useLatestRequest';
+import type { NatalSynthesis } from '@/types/natal-synthesis';
 
 interface SynthesisData {
   unifiedReading: string;
@@ -29,6 +30,7 @@ interface TransitWindow {
 
 export interface InterpretationData {
   chartSummary: string;
+  natalSynthesis?: NatalSynthesis;
   synthesis?: SynthesisData;
   confluence?: ConfluenceTheme[];
   transitWindows?: TransitWindow[];
@@ -133,6 +135,7 @@ export function useInterpretations() {
         // Add interpreter info to data
         const dataWithInterpreter: InterpretationData = {
           chartSummary: result.data?.chartSummary || '',
+          natalSynthesis: result.data?.natalSynthesis,
           synthesis: result.data?.synthesis,
           confluence: result.data?.confluence,
           transitWindows: result.data?.transitWindows,

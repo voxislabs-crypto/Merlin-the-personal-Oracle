@@ -7,6 +7,7 @@ import type { LunarEmotionalTone, LunarReturnWeather } from '@/lib/astrology/ret
 interface LunarReturnWeatherCardProps {
   weather?: LunarReturnWeather | null;
   loading?: boolean;
+  synthesisSummary?: string;
 }
 
 const TONE_STYLES: Record<LunarEmotionalTone, string> = {
@@ -16,7 +17,7 @@ const TONE_STYLES: Record<LunarEmotionalTone, string> = {
   open: 'border-sky-400/30 bg-sky-500/10 text-sky-100',
 };
 
-export function LunarReturnWeatherCard({ weather, loading = false }: LunarReturnWeatherCardProps) {
+export function LunarReturnWeatherCard({ weather, loading = false, synthesisSummary }: LunarReturnWeatherCardProps) {
   if (loading) {
     return <div className="h-28 rounded-2xl border border-slate-700/50 bg-slate-900/50 animate-pulse" />;
   }
@@ -48,6 +49,7 @@ export function LunarReturnWeatherCard({ weather, loading = false }: LunarReturn
 
       <p className="mt-3 text-sm leading-relaxed">{weather.headline}</p>
       <p className="mt-2 text-xs opacity-85">{weather.guidance}</p>
+      {synthesisSummary ? <p className="mt-3 text-sm leading-relaxed opacity-90">{synthesisSummary}</p> : null}
 
       <div className="mt-3 flex flex-wrap gap-2">
         {weather.highlights.map((highlight) => (

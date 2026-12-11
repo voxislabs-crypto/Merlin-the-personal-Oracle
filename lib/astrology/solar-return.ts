@@ -135,7 +135,7 @@ export function computeSolarReturnBriefing(options: {
     highlights: buildSolarReturnHighlights(positions),
     annualTheme: buildAnnualTheme(ascendantSign, moonSign, profection.themeOfYear),
     profectionTheme: profection.themeOfYear,
-    chart: {
+    chart: { ...chart,
       positions,
       ascendant: chart.ascendant,
       mc: chart.mc,

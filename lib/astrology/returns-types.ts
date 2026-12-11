@@ -1,4 +1,5 @@
 import type { BirthChartData } from '@/types/astrology';
+import type { ReturnChartSynthesis } from '@/types/return-synthesis';
 
 export interface SolarReturnBriefing {
   returnDate: string;
@@ -13,7 +14,7 @@ export interface SolarReturnBriefing {
   highlights: string[];
   annualTheme: string;
   profectionTheme: string;
-  chart: Pick<BirthChartData, 'positions' | 'ascendant' | 'mc' | 'houses'>;
+  chart: BirthChartData;
   calculationSource?: 'swiss-real' | 'mock-fallback';
 }
 
@@ -30,6 +31,7 @@ export interface LunarReturnWeather {
   emotionalTone: LunarEmotionalTone;
   headline: string;
   guidance: string;
+  chart: BirthChartData;
   highlights: string[];
   calculationSource?: 'swiss-real' | 'mock-fallback';
 }
@@ -37,4 +39,6 @@ export interface LunarReturnWeather {
 export interface ReturnsPacket {
   solarReturn: SolarReturnBriefing | null;
   lunarReturn: LunarReturnWeather | null;
+  solarSynthesis: ReturnChartSynthesis | null;
+  lunarSynthesis: ReturnChartSynthesis | null;
 }

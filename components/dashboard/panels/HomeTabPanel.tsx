@@ -12,6 +12,7 @@ import { LunarReturnWeatherCard } from '@/components/dashboard/LunarReturnWeathe
 import { RealityCheckJournal } from '@/components/dashboard/RealityCheckJournal';
 import { PremiumUpgradeBanner } from '@/components/dashboard/PremiumUpgradeBanner';
 import type { LunarReturnWeather, SolarReturnBriefing } from '@/lib/astrology/returns-types';
+import type { ReturnChartSynthesis } from '@/types/return-synthesis';
 import { readForecastMood } from '@/lib/atmosphere/daily-mood';
 import type { LifeRiskPacket } from '@/lib/atmosphere/types';
 
@@ -142,7 +143,9 @@ interface HomeTabPanelProps {
   confluenceTripleHit?: boolean;
   confluenceSignalCount?: number;
   solarReturnBriefing?: SolarReturnBriefing | null;
+  solarReturnSynthesis?: ReturnChartSynthesis | null;
   lunarReturnWeather?: LunarReturnWeather | null;
+  lunarReturnSynthesis?: ReturnChartSynthesis | null;
   returnsLoading?: boolean;
   showAnnualBriefing?: boolean;
   onAskSolarYear?: () => void;
@@ -251,7 +254,9 @@ export function HomeTabPanel({
   confluenceTripleHit,
   confluenceSignalCount,
   solarReturnBriefing,
+  solarReturnSynthesis,
   lunarReturnWeather,
+  lunarReturnSynthesis,
   returnsLoading = false,
   showAnnualBriefing = false,
   onAskSolarYear,
@@ -389,12 +394,17 @@ export function HomeTabPanel({
             {showAnnualBriefing ? (
               <AnnualBriefingCard
                 briefing={solarReturnBriefing}
+                synthesisSummary={solarReturnSynthesis?.summary}
                 loading={returnsLoading}
                 onAskMerlin={onAskSolarYear}
               />
             ) : null}
 
-            <LunarReturnWeatherCard weather={lunarReturnWeather} loading={returnsLoading} />
+            <LunarReturnWeatherCard
+              weather={lunarReturnWeather}
+              synthesisSummary={lunarReturnSynthesis?.summary}
+              loading={returnsLoading}
+            />
 
             {onJournalOptInChange && onJournalTextChange ? (
               <RealityCheckJournal

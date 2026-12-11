@@ -14,8 +14,10 @@ export function useReturns() {
     setLoading(true);
     setError(null);
 
-    const timezoneOffsetHours = -new Date().getTimezoneOffset() / 60;
-    const cacheKey = `merlin_returns_${birthData.date}_${birthData.time}_${birthData.latitude.toFixed(3)}_${birthData.longitude.toFixed(3)}`;
+    const now = new Date();
+    const timezoneOffsetHours = -now.getTimezoneOffset() / 60;
+    const clientDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const cacheKey = `merlin_returns_v2_${clientDate}_${birthData.date}_${birthData.time}_${birthData.latitude.toFixed(3)}_${birthData.longitude.toFixed(3)}`;
 
     try {
       if (typeof window !== 'undefined') {
@@ -42,6 +44,7 @@ export function useReturns() {
           lat: birthData.latitude,
           lon: birthData.longitude,
           timezoneOffset: timezoneOffsetHours,
+          clientDate,
         }),
       });
 

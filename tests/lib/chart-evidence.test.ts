@@ -1,6 +1,7 @@
 import { calculateBirthChart as calculateSwissBirthChart } from '@/lib/engine';
 import { calculateBirthChart as calculateFallbackBirthChart } from '@/lib/engine-fallback';
 import { extractChartEvidence } from '@/lib/astrology/chart-evidence';
+import { synthesizeNatalChart } from '@/lib/astrology/natal-synthesis';
 import { getFixedStarAspectType, getFixedStarDefinition } from '@/lib/astrology/advanced';
 import {
   circularMidpoint,
@@ -234,6 +235,24 @@ describe('chart evidence extraction', () => {
     expect(first.coverage.find((item) => item.field === 'aspects')?.status).toBe('available');
   });
 
+  it('keeps extraction and synthesis invariant under input ordering changes', () => {
+    const reordered: BirthChartData = {
+      ...norfolkChart,
+      positions: [...norfolkChart.positions].reverse(),
+      planets: [...norfolkChart.planets].reverse(),
+      aspects: [...norfolkChart.aspects].reverse(),
+      aspectPatterns: [...(norfolkChart.aspectPatterns ?? [])].reverse(),
+      midpoints: [...(norfolkChart.midpoints ?? [])].reverse(),
+      fixedStars: [...(norfolkChart.fixedStars ?? [])].reverse(),
+      karmic: [...(norfolkChart.karmic ?? [])].reverse(),
+    };
+
+    const originalPacket = extractChartEvidence(norfolkChart);
+    const reorderedPacket = extractChartEvidence(reordered);
+    expect(reorderedPacket).toEqual(originalPacket);
+    expect(synthesizeNatalChart(reorderedPacket)).toEqual(synthesizeNatalChart(originalPacket));
+  });
+
   it('recognizes contrasting real charts as different evidence packets', () => {
     const norfolk = extractChartEvidence(norfolkChart);
     const contrast = extractChartEvidence(contrastingChart);
@@ -394,10 +413,15 @@ describe('chart evidence extraction', () => {
     const packet = extractChartEvidence(norfolkChart);
 
     expect(recordById(packet, 'point:North Node')?.category).toBe('calculated-point');
-    expect(recordById(packet, 'point:South Node')).toBeUndefined();
-    expect(recordById(packet, 'point:Chiron')).toBeUndefined();
-    expect(packet.coverage.find((item) => item.field === 'points.south-node')?.status).toBe('not-provided');
-    expect(packet.coverage.find((item) => item.field === 'points.chiron')?.status).toBe('not-provided');
+    expect(recordById(packet, 'point:South Node')?.category).toBe('calculated-point');
+    expect(recordById(packet, 'point:South Node')?.sourceRefs[0]).toEqual(expect.objectContaining({
+      kind: 'derived-point',
+      derivedFrom: 'North Node',
+      method: 'mean-node-antipode',
+    }));
+    expect(recordById(packet, 'point:Chiron')?.category).toBe('calculated-point');
+    expect(packet.coverage.find((item) => item.field === 'points.south-node')?.status).toBe('available');
+    expect(packet.coverage.find((item) => item.field === 'points.chiron')?.status).toBe('available');
     expect(packet.coverage.find((item) => item.field === 'progressions')?.status).toBe('excluded');
     expect(packet.coverage.find((item) => item.field === 'aspect-applying-separating')?.status).toBe(
       'not-provided',

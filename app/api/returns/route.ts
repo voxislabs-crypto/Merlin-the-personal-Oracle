@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 
 import { computeLunarReturnWeather } from '@/lib/astrology/lunar-return';
 import { computeSolarReturnBriefing } from '@/lib/astrology/solar-return';
+import { extractChartEvidence } from '@/lib/astrology/chart-evidence';
+import { synthesizeReturnChart } from '@/lib/astrology/return-synthesis';
 import { calculateBirthChart } from '@/lib/engine';
 import { calculateBirthChart as calculateBirthChartFallback } from '@/lib/engine-fallback';
 import { chartSourceOf } from '@/lib/chart-provenance';
@@ -118,6 +120,22 @@ export async function POST(request: Request) {
       data: {
         solarReturn,
         lunarReturn,
+        solarSynthesis: solarReturn
+          ? synthesizeReturnChart(
+              extractChartEvidence(solarReturn.chart),
+              'solar-return',
+              solarReturn.returnDate,
+              solarReturn.returnTime,
+            )
+          : null,
+        lunarSynthesis: lunarReturn
+          ? synthesizeReturnChart(
+              extractChartEvidence(lunarReturn.chart),
+              'lunar-return',
+              lunarReturn.returnDate,
+              lunarReturn.returnTime,
+            )
+          : null,
       },
     });
   } catch (error) {

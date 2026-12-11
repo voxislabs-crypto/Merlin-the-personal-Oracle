@@ -246,6 +246,16 @@ function sortPositions(positions: PlanetPosition[]): PlanetPosition[] {
 }
 
 function positionSource(position: PlanetPosition, includeRetrograde: boolean): ChartEvidenceSourceRef {
+  if (position.name === 'South Node') {
+    return {
+      kind: 'derived-point',
+      path: 'positions',
+      point: 'South Node',
+      derivedFrom: 'North Node',
+      method: 'mean-node-antipode',
+      longitude: position.longitude,
+    };
+  }
   const source: ChartEvidenceSourceRef = {
     kind: 'planet-position',
     path: 'positions',

@@ -8,9 +8,10 @@ interface AnnualBriefingCardProps {
   briefing?: SolarReturnBriefing | null;
   loading?: boolean;
   onAskMerlin?: () => void;
+  synthesisSummary?: string;
 }
 
-export function AnnualBriefingCard({ briefing, loading = false, onAskMerlin }: AnnualBriefingCardProps) {
+export function AnnualBriefingCard({ briefing, loading = false, onAskMerlin, synthesisSummary }: AnnualBriefingCardProps) {
   if (loading) {
     return (
       <div className="rounded-2xl border border-amber-400/20 bg-amber-500/5 p-5 animate-pulse">
@@ -48,6 +49,7 @@ export function AnnualBriefingCard({ briefing, loading = false, onAskMerlin }: A
       </div>
 
       <p className="mt-4 text-sm leading-relaxed text-amber-50/95">{briefing.annualTheme}</p>
+      {synthesisSummary ? <p className="mt-3 text-sm leading-relaxed text-amber-100/85">{synthesisSummary}</p> : null}
 
       <ul className="mt-3 space-y-1.5">
         {briefing.highlights.map((highlight) => (

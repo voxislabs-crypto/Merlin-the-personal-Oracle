@@ -59,6 +59,49 @@ const getZodiacPosition = (lon: number) => {
   };
 };
 
+function calculateChironPosition(jd: number): PlanetPosition | null {
+  const sweph = getSweph();
+  if (!sweph || typeof sweph.constants.SE_CHIRON !== 'number') return null;
+
+  try {
+    const flags = (sweph.constants.SEFLG_SWIEPH || 2) | (sweph.constants.SEFLG_SPEED || 256);
+    const result = sweph.calc_ut(jd, sweph.constants.SE_CHIRON, flags);
+    if (result.flag < 1 || !Number.isFinite(result.data?.[0])) return null;
+
+    const longitude = normalizeAngle(result.data[0]);
+    const speed = typeof result.data[3] === 'number' ? result.data[3] : 0;
+    return {
+      name: 'Chiron',
+      longitude,
+      latitude: result.data[1],
+      distance: result.data[2],
+      speed,
+      retrograde: speed < 0,
+      ...getZodiacPosition(longitude),
+    };
+  } catch (error) {
+    console.warn('[engine] Chiron ephemeris unavailable; omitting Chiron from this chart.', error);
+    return null;
+  }
+}
+
+function appendSouthNode(positions: PlanetPosition[]): PlanetPosition[] {
+  const northNode = positions.find((position) => position.name === 'North Node');
+  if (!northNode || positions.some((position) => position.name === 'South Node')) return positions;
+
+  const longitude = normalizeAngle(northNode.longitude + 180);
+  return [
+    ...positions,
+    {
+      ...northNode,
+      name: 'South Node',
+      longitude,
+      latitude: -northNode.latitude,
+      ...getZodiacPosition(longitude),
+    },
+  ];
+}
+
 interface Aspect {
   planet1: { name: string; longitude: number };
   planet2: { name: string; longitude: number };
@@ -235,7 +278,8 @@ export const calculateNatalPositions = (
     }
   });
 
-  return { jd, positions };
+  const chiron = calculateChironPosition(jd);
+  return { jd, positions: appendSouthNode(chiron ? [...positions, chiron] : positions) };
   } catch (error) {
     console.error("[engine.calculateNatalPositions] Error:", error);
     throw error;

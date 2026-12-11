@@ -3013,7 +3013,9 @@ export default function UnifiedDashboard() {
                     confluenceTripleHit={activeAtmospherePacket?.confluence.tripleHit}
                     confluenceSignalCount={activeAtmospherePacket?.confluence.signalCount}
                     solarReturnBriefing={returnsPacket?.solarReturn}
+                    solarReturnSynthesis={returnsPacket?.solarSynthesis}
                     lunarReturnWeather={returnsPacket?.lunarReturn}
+                    lunarReturnSynthesis={returnsPacket?.lunarSynthesis}
                     returnsLoading={returnsLoading}
                     showAnnualBriefing={showAnnualBriefing}
                     onAskSolarYear={handleAskSolarYear}

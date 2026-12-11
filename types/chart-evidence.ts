@@ -42,6 +42,14 @@ export type ChartEvidenceSourceRef =
   | PlanetPositionSourceRef
   | HouseAssignmentSourceRef
   | {
+      kind: 'derived-point';
+      path: 'positions';
+      point: 'South Node';
+      derivedFrom: 'North Node';
+      method: 'mean-node-antipode';
+      longitude: number;
+    }
+  | {
       kind: 'angle';
       path: 'ascendant' | 'mc';
       name: 'Ascendant' | 'Midheaven';

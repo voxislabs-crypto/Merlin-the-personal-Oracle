@@ -41,6 +41,11 @@ describe('/api/interpret POST', () => {
     expect(response.status).toBe(200);
     expect(body.success).toBe(true);
     expect(body.data?.chartSummary).toEqual(expect.any(String));
+    expect(body.data?.natalSynthesis?.method).toBe('deterministic-evidence-synthesis');
+    expect(body.data?.natalSynthesis?.claims?.length).toBeGreaterThan(0);
+    expect(body.data?.natalSynthesis?.claims?.every((claim: { evidenceIds: string[] }) => claim.evidenceIds.length > 0)).toBe(true);
+    expect(body.data?.natalSynthesis?.claims?.some((claim: { id: string }) => claim.id === 'point:South Node')).toBe(true);
+    expect(body.data?.natalSynthesis?.claims?.some((claim: { id: string }) => claim.id === 'point:Chiron')).toBe(true);
     expect(body.data?.planetInterpretations?.length).toBeGreaterThan(0);
   });
 });

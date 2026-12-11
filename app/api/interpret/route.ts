@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import { calculateBirthChart } from '@/lib/engine';
 import { calculateBirthChart as calculateBirthChartFallback } from '@/lib/engine-fallback';
 import { chartSourceOf } from '@/lib/chart-provenance';
+import { extractChartEvidence } from '@/lib/astrology/chart-evidence';
+import { synthesizeNatalChart } from '@/lib/astrology/natal-synthesis';
 import { InterpretationEngine } from '@/lib/astrology/interpretations';
 import { buildPredictiveTransitBundle } from '@/lib/astrology/predictive-transits';
 import {
@@ -205,6 +207,8 @@ export async function POST(request: Request) {
       console.warn('[Interpret API] Swiss failed, using fallback:', error);
     }
     const source = chartSourceOf(natalChart);
+    const natalEvidence = extractChartEvidence(natalChart);
+    const natalSynthesis = synthesizeNatalChart(natalEvidence);
 
     let chartSummary = '';
     let planetInterpretations: Array<{ planet: string; interpretation: string }> = [];
@@ -276,6 +280,10 @@ export async function POST(request: Request) {
       }));
     }
 
+    // Deterministic evidence synthesis is the natal foundation in every mode.
+    // Existing interpreter arrays remain available to legacy detail panels.
+    chartSummary = natalSynthesis.summary;
+
     const [predictiveBase, resonance] = await Promise.all([
       buildPredictiveTransitBundle({
         natalPlanets: natalChart.positions || [],
@@ -329,6 +337,7 @@ export async function POST(request: Request) {
       interpreter: usedGrok ? 'grok' : 'traditional',
       data: {
         chartSummary,
+        natalSynthesis,
         synthesis,
         confluence,
         transitWindows,
